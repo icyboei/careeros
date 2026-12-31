@@ -22,6 +22,7 @@
     "@prisma/adapter-pg": "^7.10.1",
     "@prisma/client": "^7.10.1",
     "better-auth": "^1.7.32",
+    "cheerio": "^1.2.0",
     "class-variance-authority": "^0.7.1",
     "cn": "^0.5.2",
     "dotenv": "^18.0.10",
@@ -32,6 +33,7 @@
     "react-dom": "19.3.1",
     "shadcn": "^4.24.1",
     "tw-animate-css": "^1.5.0",
+    "unpdf": "^3.1.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {

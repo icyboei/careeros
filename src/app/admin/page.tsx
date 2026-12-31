@@ -30,6 +30,9 @@ async function AdminContent() {
         <Link href="/admin/opportunities">
           <Button>Manage Opportunities</Button>
         </Link>
+        <Link href="/admin/agent">
+          <Button variant="outline">Intelligence Agent Dashboard</Button>
+        </Link>
         <Link href="/opportunities">
           <Button variant="outline">View Public Opportunities</Button>
         </Link>

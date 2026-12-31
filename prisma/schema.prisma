@@ -108,6 +108,33 @@ enum EligibilityOutcome {
   UNVERIFIED
 }
 
+enum SourceReliability {
+  UNKNOWN
+  HIGH
+  MEDIUM
+  LOW
+  UNRELIABLE
+}
+
+enum AgentRunStatus {
+  RUNNING
+  SUCCEEDED
+  PARTIAL
+  FAILED
+}
+
+enum ExtractionStatus {
+  DISCOVERED
+  PROCESSING
+  NEEDS_REVIEW
+  VERIFIED
+  PUBLISHED
+  UPDATED
+  EXPIRED
+  WITHDRAWN
+  REJECTED
+}
+
 model User {
   id                     String                  @id @default(cuid())
   name                   String
@@ -132,6 +159,7 @@ model User {
   approvedRuleSets       EligibilityRuleSet[]    @relation("ApprovedRuleSets")
   eligibilityEvaluations EligibilityEvaluation[]
   savedOpportunities     SavedOpportunity[]
+  reviewedExtractions    DocumentExtraction[]    @relation("ReviewedExtractions")
 
   @@map("user")
 }
@@ -244,10 +272,11 @@ model Category {
   name             String
   description      String?
   defaultAdapterId String?
-  isActive         Boolean       @default(true)
-  createdAt        DateTime      @default(now())
-  updatedAt        DateTime      @updatedAt
+  isActive         Boolean          @default(true)
+  createdAt        DateTime         @default(now())
+  updatedAt        DateTime         @updatedAt
   opportunities    Opportunity[]
+  sourceRegistries SourceRegistry[]
 
   @@map("category")
 }
@@ -277,6 +306,7 @@ model Opportunity {
   ruleSets               EligibilityRuleSet[]
   eligibilityEvaluations EligibilityEvaluation[]
   savedByUsers           SavedOpportunity[]
+  documentExtractions    DocumentExtraction[]
 
   @@index([status, countryCode])
   @@index([categoryId])
@@ -300,18 +330,21 @@ model AdminAuditLog {
 }
 
 model SourceDocument {
-  id            String                  @id @default(cuid())
-  opportunityId String
-  opportunity   Opportunity             @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
-  sourceType    SourceType
-  title         String
-  referenceCode String?
-  sourceUrl     String
-  createdAt     DateTime                @default(now())
-  updatedAt     DateTime                @updatedAt
-  versions      SourceDocumentVersion[]
+  id               String                  @id @default(cuid())
+  opportunityId    String
+  opportunity      Opportunity             @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  sourceRegistryId String?
+  sourceRegistry   SourceRegistry?         @relation(fields: [sourceRegistryId], references: [id], onDelete: SetNull)
+  sourceType       SourceType
+  title            String
+  referenceCode    String?
+  sourceUrl        String
+  createdAt        DateTime                @default(now())
+  updatedAt        DateTime                @updatedAt
+  versions         SourceDocumentVersion[]
 
   @@index([opportunityId])
+  @@index([sourceRegistryId])
   @@map("source_document")
 }
 
@@ -335,6 +368,7 @@ model SourceDocumentVersion {
   createdAt            DateTime                    @default(now())
   ruleSetLinks         RuleSetSource[]
   criterionProvenances CriterionSourceProvenance[]
+  extractions          DocumentExtraction[]
 
   @@unique([sourceDocumentId, version])
   @@index([verificationStatus])
@@ -457,4 +491,89 @@ model SavedOpportunity {
   @@unique([userId, opportunityId])
   @@index([userId, savedAt])
   @@map("saved_opportunity")
+}
+
+model SourceRegistry {
+  id                         String            @id @default(cuid())
+  name                       String
+  officialUrl                String            @unique
+  organisation               String
+  countryCode                String            @default("IN")
+  categoryId                 String
+  category                   Category          @relation(fields: [categoryId], references: [id])
+  sourceType                 SourceType
+  monitoringFrequencyMinutes Int               @default(1440)
+  isActive                   Boolean           @default(true)
+  reliability                SourceReliability @default(UNKNOWN)
+  lastCheckedAt              DateTime?
+  lastSuccessAt              DateTime?
+  lastDiscoveredAt           DateTime?
+  consecutiveFailures        Int               @default(0)
+  nextRetryAt                DateTime?
+  createdAt                  DateTime          @default(now())
+  updatedAt                  DateTime          @updatedAt
+  checkLogs                  SourceCheckLog[]
+  sourceDocuments            SourceDocument[]
+
+  @@index([isActive, countryCode])
+  @@map("source_registry")
+}
+
+model SourceCheckLog {
+  id                  String         @id @default(cuid())
+  sourceRegistryId    String
+  sourceRegistry      SourceRegistry @relation(fields: [sourceRegistryId], references: [id], onDelete: Cascade)
+  agentRunId          String?
+  status              String
+  httpStatus          Int?
+  discoveredUrlsCount Int            @default(0)
+  errorMessage        String?
+  checkedAt           DateTime       @default(now())
+
+  @@index([sourceRegistryId, checkedAt])
+  @@map("source_check_log")
+}
+
+model AgentExecutionLog {
+  id                     String         @id @default(cuid())
+  agentName              String
+  triggerType            String
+  status                 AgentRunStatus @default(RUNNING)
+  aiProvider             String
+  sourcesChecked         Int            @default(0)
+  documentsRetrieved     Int            @default(0)
+  extractionsCreated     Int            @default(0)
+  opportunitiesPublished Int            @default(0)
+  errorsCount            Int            @default(0)
+  summary                String?
+  startedAt              DateTime       @default(now())
+  finishedAt             DateTime?
+
+  @@index([startedAt])
+  @@map("agent_execution_log")
+}
+
+model DocumentExtraction {
+  id                      String                @id @default(cuid())
+  sourceDocumentVersionId String
+  sourceDocumentVersion   SourceDocumentVersion @relation(fields: [sourceDocumentVersionId], references: [id], onDelete: Cascade)
+  opportunityId           String?
+  opportunity             Opportunity?          @relation(fields: [opportunityId], references: [id], onDelete: SetNull)
+  agentRunId              String?
+  aiProvider              String
+  aiModel                 String
+  extractedPayload        Json
+  confidenceScore         Decimal               @db.Decimal(4, 3)
+  verificationStages      Json
+  status                  ExtractionStatus      @default(DISCOVERED)
+  reviewNotes             String?
+  reviewedByAdminId       String?
+  reviewedByAdmin         User?                 @relation("ReviewedExtractions", fields: [reviewedByAdminId], references: [id], onDelete: SetNull)
+  reviewedAt              DateTime?
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
+
+  @@index([status, createdAt])
+  @@index([sourceDocumentVersionId])
+  @@map("document_extraction")
 }
