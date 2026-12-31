@@ -8,7 +8,8 @@ function productionTestDataFilter() {
 export interface PublishedOpportunitiesFilter {
   q?: string;
   category?: string;
-  window?: "all" | "open" | "closed";
+  window?: "all" | "open" | "upcoming" | "closed" | "expired";
+  sort?: "recent" | "deadline" | "updated";
   savedOnly?: boolean;
   userId?: string;
   now?: Date;
@@ -47,8 +48,16 @@ export function buildPublishedOpportunitiesWhere(
           { applicationDeadline: { gte: now } },
         ],
       },
+      {
+        OR: [
+          { applicationOpenDate: null },
+          { applicationOpenDate: { lte: now } },
+        ],
+      },
     ];
-  } else if (filter.window === "closed") {
+  } else if (filter.window === "upcoming") {
+    where.applicationOpenDate = { gt: now };
+  } else if (filter.window === "closed" || filter.window === "expired") {
     where.applicationDeadline = { lt: now };
   }
 
@@ -71,17 +80,36 @@ export async function getActiveCategories() {
 export async function getPublishedOpportunities(
   filter: PublishedOpportunitiesFilter = {},
 ) {
+  const orderBy: Prisma.OpportunityOrderByWithRelationInput[] =
+    filter.sort === "deadline"
+      ? [
+          { applicationDeadline: { sort: "asc", nulls: "last" } },
+          { createdAt: "desc" },
+        ]
+      : filter.sort === "updated"
+        ? [{ updatedAt: "desc" }]
+        : [{ createdAt: "desc" }];
+
   return prisma.opportunity.findMany({
     where: buildPublishedOpportunitiesWhere(filter),
     include: {
       category: {
         select: { id: true, slug: true, name: true },
       },
+      verifiedByAdmin: {
+        select: { name: true },
+      },
+      documentExtractions: {
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        select: {
+          status: true,
+          confidenceScore: true,
+          extractedPayload: true,
+        },
+      },
     },
-    orderBy: [
-      { applicationDeadline: { sort: "asc", nulls: "last" } },
-      { createdAt: "desc" },
-    ],
+    orderBy,
   });
 }
 
