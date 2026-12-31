@@ -20,9 +20,9 @@ import {
   formatISTDate,
   formatISTDateTime,
   formatOptionalText,
-  isOpportunityClosed,
 } from "@/lib/dates";
 import { getActiveRuleSetsForOpportunity } from "@/lib/eligibility/queries";
+import { classifyOpportunityLifecycle } from "@/lib/opportunity-intelligence-view";
 import {
   getPublishedOpportunityById,
   getSavedOpportunityIdsForUser,
@@ -48,8 +48,16 @@ async function OpportunityDetailContent({
     notFound();
   }
 
-  const closed = isOpportunityClosed(opportunity.applicationDeadline);
+  const now = new Date();
   const latestExt = opportunity.documentExtractions[0] ?? null;
+  const lifecycle = classifyOpportunityLifecycle(
+    {
+      applicationOpenDate: opportunity.applicationOpenDate,
+      applicationDeadline: opportunity.applicationDeadline,
+      latestExtractionStatus: latestExt?.status ?? null,
+    },
+    now,
+  );
   const payload = (latestExt?.extractedPayload ?? null) as Record<
     string,
     unknown
@@ -115,10 +123,18 @@ async function OpportunityDetailContent({
                   initialSaved={savedIds.has(opportunity.id)}
                 />
               )}
-              {closed ? (
-                <Badge variant="destructive">Closed</Badge>
+              {lifecycle === "CLOSED" ||
+              lifecycle === "EXPIRED" ||
+              lifecycle === "WITHDRAWN" ? (
+                <Badge variant="destructive">
+                  {lifecycle.replace("_", " ")}
+                </Badge>
+              ) : lifecycle === "OPEN" ? (
+                <Badge variant="secondary">Open</Badge>
+              ) : lifecycle === "UPCOMING" ? (
+                <Badge variant="outline">Upcoming</Badge>
               ) : (
-                <Badge variant="secondary">Open / Upcoming</Badge>
+                <Badge variant="outline">Dates Not Stated</Badge>
               )}
               {opportunity.isTestData && (
                 <Badge variant="destructive">TEST DATA</Badge>

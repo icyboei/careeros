@@ -251,7 +251,8 @@ async function OpportunitiesContent({
     sp.window === "open" ||
     sp.window === "upcoming" ||
     sp.window === "closed" ||
-    sp.window === "expired"
+    sp.window === "expired" ||
+    sp.window === "not_stated"
       ? sp.window
       : "all";
   const sort =
@@ -477,8 +478,9 @@ async function OpportunitiesContent({
                 className="flex h-9 w-full rounded-md border border-input bg-white px-3 py-1 text-sm"
               >
                 <option value="all">All statuses</option>
-                <option value="open">Open</option>
+                <option value="open">Open (verified deadline)</option>
                 <option value="upcoming">Upcoming</option>
+                <option value="not_stated">Dates Not Stated</option>
                 <option value="closed">Closed / Expired</option>
               </select>
             </div>

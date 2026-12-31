@@ -10,7 +10,7 @@ export interface PublishedOpportunitiesFilter {
   category?: string;
   country?: string;
   qualification?: string;
-  window?: "all" | "open" | "upcoming" | "closed" | "expired";
+  window?: "all" | "open" | "upcoming" | "closed" | "expired" | "not_stated";
   sort?: "recent" | "deadline" | "updated";
   savedOnly?: boolean;
   userId?: string;
@@ -60,14 +60,11 @@ export function buildPublishedOpportunitiesWhere(
   }
 
   if (filter.window === "open") {
+    // Require positive deadline evidence (applicationDeadline >= now) so
+    // undated or stale records never appear as currently open without evidence.
     where.AND = [
       ...(Array.isArray(where.AND) ? where.AND : []),
-      {
-        OR: [
-          { applicationDeadline: null },
-          { applicationDeadline: { gte: now } },
-        ],
-      },
+      { applicationDeadline: { gte: now } },
       {
         OR: [
           { applicationOpenDate: null },
@@ -79,6 +76,9 @@ export function buildPublishedOpportunitiesWhere(
     where.applicationOpenDate = { gt: now };
   } else if (filter.window === "closed" || filter.window === "expired") {
     where.applicationDeadline = { lt: now };
+  } else if (filter.window === "not_stated") {
+    where.applicationDeadline = null;
+    where.applicationOpenDate = null;
   }
 
   if (filter.savedOnly && filter.userId) {

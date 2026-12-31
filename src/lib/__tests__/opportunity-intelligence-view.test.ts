@@ -135,7 +135,7 @@ describe("opportunity intelligence view helpers", () => {
     ).toBe("RUNNING");
   });
 
-  it("builds upcoming and expired/closed filters accurately", () => {
+  it("builds upcoming, open, not_stated, and expired/closed filters accurately", () => {
     expect(
       buildPublishedOpportunitiesWhere({ window: "upcoming", now })
         .applicationOpenDate,
@@ -144,5 +144,28 @@ describe("opportunity intelligence view helpers", () => {
       buildPublishedOpportunitiesWhere({ window: "expired", now })
         .applicationDeadline,
     ).toEqual({ lt: now });
+    expect(
+      buildPublishedOpportunitiesWhere({ window: "not_stated", now }),
+    ).toMatchObject({
+      applicationDeadline: null,
+      applicationOpenDate: null,
+    });
+    // window=open must require positive deadline evidence (applicationDeadline >= now)
+    expect(
+      buildPublishedOpportunitiesWhere({ window: "open", now }).AND,
+    ).toEqual(
+      expect.arrayContaining([{ applicationDeadline: { gte: now } }]),
+    );
+    // Old open date with no closing date must NOT classify as OPEN
+    expect(
+      classifyOpportunityLifecycle(
+        {
+          applicationOpenDate: new Date("2025-01-01T00:00:00.000Z"),
+          applicationDeadline: null,
+          latestExtractionStatus: "PUBLISHED",
+        },
+        now,
+      ),
+    ).toBe("NOT_STATED");
   });
 });

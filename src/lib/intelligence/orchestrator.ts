@@ -548,7 +548,9 @@ export async function ingestDocumentUrlForSource(
     const previousVersion = sourceDoc.versions[0] ?? null;
     const nextVersionNumber = previousVersion ? previousVersion.version + 1 : 1;
 
-    if (previousVersion) {
+    // Only supersede/outdate a previous version when content bytes actually changed;
+    // never break approved RuleSetSource links with identical SHA-256 content.
+    if (previousVersion && previousVersion.contentHash !== retrieved.contentHash) {
       await tx.sourceDocumentVersion.update({
         where: { id: previousVersion.id },
         data: { verificationStatus: "OUTDATED" },

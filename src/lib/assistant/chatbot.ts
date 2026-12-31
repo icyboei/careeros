@@ -168,7 +168,22 @@ function buildDeterministicGroundedAnswer(
   }
 
   if (intent === "DETAIL_FEE") {
-    return `For **${top.opp.title}** (${top.opp.organisation}, status: **${top.lifecycle}**):\n- **Application fee:** ${formatOptionalText(top.opp.fee)}\n- **Official source:** ${top.opp.officialSourceUrl ?? "Not stated"}\n\nAlways verify fee exemptions and payment deadlines on the official portal.`;
+    const alsoAskedDeadline = /\b(last date|deadline|closing date|open date)\b/i.test(
+      message,
+    );
+    return [
+      `For **${top.opp.title}** (${top.opp.organisation}, status: **${top.lifecycle}**):`,
+      `- **Application fee:** ${formatOptionalText(top.opp.fee)}`,
+      ...(alsoAskedDeadline
+        ? [
+            `- **Application open (IST):** ${formatISTDateTime(top.opp.applicationOpenDate)}`,
+            `- **Application deadline (IST):** ${formatISTDateTime(top.opp.applicationDeadline)}`,
+          ]
+        : []),
+      `- **Official source:** ${top.opp.officialSourceUrl ?? "Not stated"}`,
+      "",
+      "Always verify fee exemptions and payment deadlines on the official portal.",
+    ].join("\n");
   }
 
   if (intent === "DETAIL_DEADLINE") {

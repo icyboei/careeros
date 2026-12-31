@@ -82,7 +82,39 @@ const STOP_WORDS = new Set([
   "opportunity",
   "opportunities",
   "apply",
+  "age",
+  "limit",
+  "limits",
+  "fee",
+  "fees",
+  "last",
+  "date",
+  "deadline",
+  "eligibility",
+  "eligible",
+  "syllabus",
+  "selection",
+  "process",
+  "documents",
 ]);
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function hasWordMatch(haystack: string, token: string): boolean {
+  return new RegExp(`\\b${escapeRegExp(token)}\\b`, "i").test(haystack);
+}
+
+const ACRONYM_EXPANSIONS: Record<string, string[]> = {
+  cgl: ["combined graduate level", "ssc"],
+  ssc: ["staff selection commission", "combined graduate level"],
+  cse: ["civil services"],
+  sih: ["smart india hackathon"],
+  mext: ["japanese government", "jasso"],
+  ibps: ["banking personnel selection"],
+  who: ["world health organization"],
+};
 
 export function tokenizeQuery(text: string): string[] {
   return Array.from(
@@ -307,9 +339,20 @@ export async function retrieveGroundedContext(params: {
     if (params.focusOpportunityId && opp.id === params.focusOpportunityId) {
       score += 50;
     }
+    const titleAndOrg = `${opp.title} ${opp.organisation}`.toLowerCase();
     for (const tok of currentTokens) {
-      if (opp.title.toLowerCase().includes(tok)) score += 10;
-      else if (haystack.includes(tok)) score += 6;
+      const expansions = ACRONYM_EXPANSIONS[tok] ?? [];
+      if (
+        hasWordMatch(titleAndOrg, tok) ||
+        expansions.some((phrase) => titleAndOrg.includes(phrase))
+      ) {
+        score += 12;
+      } else if (
+        hasWordMatch(haystack, tok) ||
+        expansions.some((phrase) => haystack.includes(phrase))
+      ) {
+        score += 5;
+      }
     }
     if (intent !== "COMPARE" && mentionedCountries.includes(opp.countryCode)) {
       score += 14;

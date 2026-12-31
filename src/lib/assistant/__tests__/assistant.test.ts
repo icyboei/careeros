@@ -175,7 +175,7 @@ describe("universal opportunity intelligence & assistant", () => {
       "DETAIL_SELECTION",
     );
     expect(tokenizeQuery("What is the fee for SSC CGL 2026?")).toEqual(
-      expect.arrayContaining(["fee", "ssc", "cgl", "2026"]),
+      expect.arrayContaining(["ssc", "cgl", "2026"]),
     );
   });
 

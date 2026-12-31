@@ -53,7 +53,8 @@ export function classifyOpportunityLifecycle(
   if (input.latestExtractionStatus === "UPDATED") {
     return "UPDATED";
   }
-  if (!input.applicationDeadline && !input.applicationOpenDate) {
+  if (!input.applicationDeadline) {
+    // Require positive deadline evidence before marking any opportunity as OPEN
     return "NOT_STATED";
   }
   return "OPEN";
