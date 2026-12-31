@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import dns from "node:dns/promises";
 import net from "node:net";
 import * as cheerio from "cheerio";
-import { extractText } from "unpdf";
+import { extractText, getDocumentProxy } from "unpdf";
 
 export interface RetrievedDocument {
   url: string;
@@ -15,10 +15,11 @@ export interface RetrievedDocument {
 }
 
 export interface ParsedDocumentContent {
-  kind: "PDF" | "HTML" | "TEXT";
+  kind: "PDF" | "HTML" | "RSS" | "SITEMAP" | "TEXT";
   text: string;
   pages: string[];
   discoveredLinks: Array<{ url: string; label: string }>;
+  paginationLinks: string[];
   needsOcr: boolean;
 }
 
@@ -27,9 +28,21 @@ export interface OcrProvider {
   extractTextFromImageOrScannedPdf(buffer: Buffer): Promise<string>;
 }
 
-const MAX_BYTES = 25 * 1024 * 1024; // 25 MB safety limit
+export const MAX_DOWNLOAD_BYTES = 25 * 1024 * 1024; // 25 MB streaming limit
+export const MAX_PDF_PAGES = 150;
 const FETCH_TIMEOUT_MS = 25_000;
 const MAX_REDIRECTS = 5;
+
+const ALLOWED_CONTENT_TYPES = [
+  "application/pdf",
+  "text/html",
+  "application/xhtml+xml",
+  "application/xml",
+  "text/xml",
+  "application/rss+xml",
+  "application/atom+xml",
+  "text/plain",
+];
 
 export function isPrivateOrReservedIp(ip: string): boolean {
   const normalized = ip.toLowerCase();
@@ -38,17 +51,17 @@ export function isPrivateOrReservedIp(ip: string): boolean {
     const [a, b] = parts;
     if (a === undefined || b === undefined) return true;
     if (a === 0 || a === 10 || a === 127) return true;
-    if (a === 169 && b === 254) return true; // Link-local / cloud metadata
-    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-    if (a === 192 && b === 168) return true; // RFC1918
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
-    if (a >= 224) return true; // Multicast / reserved
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a >= 224) return true;
     return false;
   }
   if (net.isIPv6(normalized)) {
     if (normalized === "::" || normalized === "::1") return true;
-    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true; // ULA
-    if (normalized.startsWith("fe80:")) return true; // Link-local
+    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
+    if (normalized.startsWith("fe80:")) return true;
     if (normalized.startsWith("::ffff:")) {
       return isPrivateOrReservedIp(normalized.slice(7));
     }
@@ -57,9 +70,6 @@ export function isPrivateOrReservedIp(ip: string): boolean {
   return true;
 }
 
-/**
- * Validates that a URL is public HTTP(S) and does not target localhost or private/reserved networks.
- */
 export async function assertSafePublicHttpUrl(
   rawUrl: string,
   resolveDns: boolean = true,
@@ -110,8 +120,63 @@ export function sha256Hex(buffer: Buffer): string {
   return createHash("sha256").update(buffer).digest("hex");
 }
 
+export function isAllowedContentType(
+  contentTypeHeader: string,
+  url: string,
+): boolean {
+  const mime = contentTypeHeader.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (ALLOWED_CONTENT_TYPES.includes(mime)) {
+    return true;
+  }
+  if (
+    mime === "application/octet-stream" &&
+    url.toLowerCase().endsWith(".pdf")
+  ) {
+    return true;
+  }
+  return false;
+}
+
+async function readStreamWithLimit(
+  response: Response,
+  maxBytes: number,
+): Promise<Buffer> {
+  const contentLength = response.headers.get("content-length");
+  if (contentLength && Number(contentLength) > maxBytes) {
+    throw new Error(`Document Content-Length exceeds ${maxBytes} byte limit.`);
+  }
+
+  if (!response.body) {
+    const ab = await response.arrayBuffer();
+    if (ab.byteLength > maxBytes) {
+      throw new Error(`Document exceeds ${maxBytes} byte limit.`);
+    }
+    return Buffer.from(ab);
+  }
+
+  const reader = response.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel();
+        throw new Error(`Document stream exceeded ${maxBytes} byte limit.`);
+      }
+      chunks.push(value);
+    }
+  }
+
+  return Buffer.concat(chunks);
+}
+
 /**
- * Compliant document retrieval with SSRF protection and per-hop redirect validation.
+ * Compliant document retrieval with SSRF protection, per-hop redirect validation,
+ * Content-Type validation, and streaming download size limits.
  */
 export async function fetchOfficialDocument(
   url: string,
@@ -131,7 +196,7 @@ export async function fetchOfficialDocument(
           "User-Agent":
             "CareerOS-Intelligence-Bot/1.0 (official-source-monitor)",
           Accept:
-            "application/pdf,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "application/pdf,application/rss+xml,application/atom+xml,application/xml,text/xml,text/html;q=0.9,*/*;q=0.8",
         },
       });
 
@@ -159,15 +224,23 @@ export async function fetchOfficialDocument(
       );
     }
 
-    const arrayBuffer = await response.arrayBuffer();
-    if (arrayBuffer.byteLength > MAX_BYTES) {
-      throw new Error(`Document exceeds ${MAX_BYTES} byte limit.`);
-    }
-
-    const buffer = Buffer.from(arrayBuffer);
     const contentType =
       response.headers.get("content-type")?.toLowerCase() ??
       "application/octet-stream";
+
+    if (!isAllowedContentType(contentType, currentUrl)) {
+      throw new Error(`Unsupported Content-Type: ${contentType}`);
+    }
+
+    const buffer = await readStreamWithLimit(response, MAX_DOWNLOAD_BYTES);
+
+    if (
+      (contentType.includes("pdf") ||
+        currentUrl.toLowerCase().endsWith(".pdf")) &&
+      buffer.subarray(0, 5).toString("ascii") !== "%PDF-"
+    ) {
+      throw new Error("Malformed PDF: missing %PDF- header.");
+    }
 
     return {
       url,
@@ -187,9 +260,14 @@ export async function parsePdfBuffer(
   buffer: Buffer,
   ocrProvider?: OcrProvider,
 ): Promise<ParsedDocumentContent> {
-  const result = await extractText(new Uint8Array(buffer), {
-    mergePages: false,
-  });
+  const doc = await getDocumentProxy(new Uint8Array(buffer));
+  if (doc.numPages > MAX_PDF_PAGES) {
+    throw new Error(
+      `PDF exceeds maximum page limit (${doc.numPages} > ${MAX_PDF_PAGES}).`,
+    );
+  }
+
+  const result = await extractText(doc, { mergePages: false });
   const pages = Array.isArray(result.text)
     ? result.text
     : [String(result.text ?? "")];
@@ -208,7 +286,83 @@ export async function parsePdfBuffer(
     text: fullText,
     pages,
     discoveredLinks: [],
+    paginationLinks: [],
     needsOcr: fullText.length < 80,
+  };
+}
+
+export function parseFeedOrSitemapXml(
+  xml: string,
+  baseUrl: string,
+): ParsedDocumentContent {
+  const $ = cheerio.load(xml, { xmlMode: true });
+  const discoveredLinks: Array<{ url: string; label: string }> = [];
+
+  // RSS <item>
+  $("item").each((_, el) => {
+    const link = $(el).find("link").first().text().trim();
+    const title = $(el).find("title").first().text().trim();
+    if (link) {
+      try {
+        discoveredLinks.push({
+          url: new URL(link, baseUrl).toString(),
+          label: title,
+        });
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  // Atom <entry>
+  $("entry").each((_, el) => {
+    const link = $(el).find("link").first().attr("href")?.trim();
+    const title = $(el).find("title").first().text().trim();
+    if (link) {
+      try {
+        discoveredLinks.push({
+          url: new URL(link, baseUrl).toString(),
+          label: title,
+        });
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  if (discoveredLinks.length > 0) {
+    return {
+      kind: "RSS",
+      text: $("channel > title, feed > title").first().text().trim(),
+      pages: [],
+      discoveredLinks,
+      paginationLinks: [],
+      needsOcr: false,
+    };
+  }
+
+  // XML Sitemap <url><loc>
+  $("url > loc, sitemap > loc").each((_, el) => {
+    const loc = $(el).text().trim();
+    if (loc) {
+      try {
+        discoveredLinks.push({
+          url: new URL(loc, baseUrl).toString(),
+          label: loc,
+        });
+      } catch {
+        // ignore
+      }
+    }
+  });
+
+  return {
+    kind: "SITEMAP",
+    text: `Sitemap with ${discoveredLinks.length} URL(s).`,
+    pages: [],
+    discoveredLinks,
+    paginationLinks: [],
+    needsOcr: false,
   };
 }
 
@@ -218,6 +372,7 @@ export function parseHtmlContent(
 ): ParsedDocumentContent {
   const $ = cheerio.load(html);
   const discoveredLinks: Array<{ url: string; label: string }> = [];
+  const paginationLinks: string[] = [];
 
   $("a[href]").each((_, el) => {
     const href = $(el).attr("href")?.trim();
@@ -226,7 +381,12 @@ export function parseHtmlContent(
       const resolved = new URL(href, baseUrl).toString();
       if (resolved.startsWith("http://") || resolved.startsWith("https://")) {
         const label = $(el).text().replace(/\s+/g, " ").trim();
-        discoveredLinks.push({ url: resolved, label });
+        const rel = $(el).attr("rel")?.toLowerCase() ?? "";
+        if (rel === "next" || /^next(\s*page)?$/i.test(label)) {
+          paginationLinks.push(resolved);
+        } else {
+          discoveredLinks.push({ url: resolved, label });
+        }
       }
     } catch {
       // Ignore malformed hrefs
@@ -241,6 +401,7 @@ export function parseHtmlContent(
     text,
     pages: [text],
     discoveredLinks,
+    paginationLinks,
     needsOcr: false,
   };
 }
@@ -255,6 +416,21 @@ export async function parseRetrievedDocument(
   ) {
     return parsePdfBuffer(doc.buffer, ocrProvider);
   }
+  if (
+    doc.contentType.includes("xml") ||
+    doc.contentType.includes("rss") ||
+    doc.contentType.includes("atom")
+  ) {
+    const raw = doc.buffer.toString("utf8");
+    if (
+      raw.includes("<rss") ||
+      raw.includes("<feed") ||
+      raw.includes("<urlset") ||
+      raw.includes("<sitemapindex")
+    ) {
+      return parseFeedOrSitemapXml(raw, doc.finalUrl);
+    }
+  }
   if (doc.contentType.includes("html") || doc.contentType.includes("xml")) {
     return parseHtmlContent(doc.buffer.toString("utf8"), doc.finalUrl);
   }
@@ -264,6 +440,7 @@ export async function parseRetrievedDocument(
     text,
     pages: [text],
     discoveredLinks: [],
+    paginationLinks: [],
     needsOcr: false,
   };
 }

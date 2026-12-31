@@ -5,10 +5,15 @@ import {
 } from "@/lib/intelligence/ai-provider";
 import {
   assertSafePublicHttpUrl,
+  isAllowedContentType,
   isPrivateOrReservedIp,
+  parseFeedOrSitemapXml,
   parseHtmlContent,
 } from "@/lib/intelligence/document-understanding";
-import { isSourceDue } from "@/lib/intelligence/orchestrator";
+import {
+  detectEligibilityChanges,
+  isSourceDue,
+} from "@/lib/intelligence/orchestrator";
 import { runFiveStageVerification } from "@/lib/intelligence/verification";
 
 describe("opportunity intelligence engine", () => {
@@ -89,9 +94,9 @@ describe("opportunity intelligence engine", () => {
     ).rejects.toThrow();
   });
 
-  it("parses HTML announcements and discovers official links", () => {
+  it("parses HTML announcements, pagination links, RSS, Atom, and XML sitemaps", () => {
     const parsed = parseHtmlContent(
-      `<html><body><h1>UPSC CSE 2026</h1><a href="/notices/cse-2026.pdf">Download Notice</a></body></html>`,
+      `<html><body><h1>UPSC CSE 2026</h1><a href="/notices/cse-2026.pdf">Download Notice</a><a rel="next" href="/examinations?page=2">Next</a></body></html>`,
       "https://upsc.gov.in/examinations",
     );
 
@@ -103,6 +108,55 @@ describe("opportunity intelligence engine", () => {
         label: "Download Notice",
       },
     ]);
+    expect(parsed.paginationLinks).toEqual([
+      "https://upsc.gov.in/examinations?page=2",
+    ]);
+
+    const rss = parseFeedOrSitemapXml(
+      `<rss><channel><title>Official Notices</title><item><title>Exam 2026</title><link>/exam.pdf</link></item></channel></rss>`,
+      "https://ssc.gov.in/feed.xml",
+    );
+    expect(rss.kind).toBe("RSS");
+    expect(rss.discoveredLinks[0]?.url).toBe("https://ssc.gov.in/exam.pdf");
+
+    const sitemap = parseFeedOrSitemapXml(
+      `<urlset><url><loc>https://ssc.gov.in/notices/cgl-2026.pdf</loc></url></urlset>`,
+      "https://ssc.gov.in/sitemap.xml",
+    );
+    expect(sitemap.kind).toBe("SITEMAP");
+    expect(sitemap.discoveredLinks[0]?.url).toBe(
+      "https://ssc.gov.in/notices/cgl-2026.pdf",
+    );
+  });
+
+  it("validates allowed content types and extracts scholarship and internship categories", async () => {
+    expect(isAllowedContentType("application/pdf", "https://ssc.gov.in/a.pdf")).toBe(true);
+    expect(isAllowedContentType("application/rss+xml", "https://ssc.gov.in/rss")).toBe(true);
+    expect(isAllowedContentType("application/x-msdownload", "https://ssc.gov.in/a.exe")).toBe(false);
+
+    const scholarship =
+      await localDeterministicProvider.extractStructuredOpportunity({
+        sourceUrl: "https://scholarships.gov.in/scheme-1",
+        organisationHint: "NSP",
+        categorySlugHint: "scholarships",
+        text: "National Means Scholarship 2026\nEligibility: Students enrolled in undergraduate courses.\nClosing Date: 31.10.2026",
+      });
+    expect(scholarship.categorySlug).toBe("scholarships");
+    expect(scholarship.applicationCloseDate).toBe("2026-10-31");
+
+    const internship =
+      await localDeterministicProvider.extractStructuredOpportunity({
+        sourceUrl: "https://careers.example.org/intern",
+        organisationHint: "Example Research Lab",
+        categorySlugHint: "internships",
+        text: "Role: Backend Software Engineering Intern\nExperience: 6+ months of experience in TypeScript\nApplication Deadline: 2026-09-15",
+      });
+    expect(internship.categorySlug).toBe("internships");
+    expect(internship.experienceRequirements).toContain("6+ months");
+    expect(internship.applicationCloseDate).toBe("2026-09-15");
+
+    expect(detectEligibilityChanges(scholarship, internship)).toBe(true);
+    expect(detectEligibilityChanges(scholarship, scholarship)).toBe(false);
   });
 
   it("extracts structured fields with provenance and without inventing missing fields", async () => {

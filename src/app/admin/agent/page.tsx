@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
+import { connection } from "next/server";
 import {
   ExtractionReviewButtons,
   RegisterSourceForm,
@@ -21,8 +22,41 @@ import { getAiProviderStatus } from "@/lib/intelligence/ai-provider";
 import { getActiveCategories } from "@/lib/opportunity-queries";
 import { prisma } from "@/lib/prisma";
 
+function computeNextDueAt(
+  sources: ReadonlyArray<{
+    isActive: boolean;
+    monitoringFrequencyMinutes: number;
+    lastSuccessAt: Date | null;
+    nextRetryAt: Date | null;
+  }>,
+  now: Date,
+): Date | null {
+  const active = sources.filter((s) => s.isActive);
+  if (active.length === 0) return null;
+
+  let earliest: Date | null = null;
+  for (const s of active) {
+    let dueAt: Date;
+    if (s.nextRetryAt) {
+      dueAt = s.nextRetryAt;
+    } else if (s.lastSuccessAt) {
+      dueAt = new Date(
+        s.lastSuccessAt.getTime() + s.monitoringFrequencyMinutes * 60_000,
+      );
+    } else {
+      dueAt = now;
+    }
+    if (!earliest || dueAt.getTime() < earliest.getTime()) {
+      earliest = dueAt;
+    }
+  }
+  return earliest;
+}
+
 async function AgentDashboardContent() {
+  await connection();
   await requireAdminUser();
+  const now = new Date();
   const aiStatus = getAiProviderStatus();
 
   const [
@@ -30,8 +64,11 @@ async function AgentDashboardContent() {
     sources,
     recentRuns,
     extractions,
+    successChecksCount,
     failedChecksCount,
+    publishedOppCount,
     statusCounts,
+    providerCounts,
   ] = await Promise.all([
     getActiveCategories(),
     prisma.sourceRegistry.findMany({
@@ -52,10 +89,20 @@ async function AgentDashboardContent() {
       take: 20,
     }),
     prisma.sourceCheckLog.count({
+      where: { status: { in: ["SUCCESS", "NO_CHANGE"] } },
+    }),
+    prisma.sourceCheckLog.count({
       where: { status: "FAILED" },
+    }),
+    prisma.opportunity.count({
+      where: { status: "PUBLISHED" },
     }),
     prisma.documentExtraction.groupBy({
       by: ["status"],
+      _count: { _all: true },
+    }),
+    prisma.documentExtraction.groupBy({
+      by: ["aiProvider"],
       _count: { _all: true },
     }),
   ]);
@@ -63,41 +110,65 @@ async function AgentDashboardContent() {
   const countByStatus = new Map(
     statusCounts.map((s) => [s.status, s._count._all]),
   );
-  const lastSync = recentRuns[0]?.finishedAt ?? recentRuns[0]?.startedAt ?? null;
+  const lastRun = recentRuns[0] ?? null;
+  const lastSync = lastRun?.finishedAt ?? lastRun?.startedAt ?? null;
+  const isRunning = lastRun?.status === "RUNNING";
+  const nextScheduledAt = computeNextDueAt(sources, now);
+
+  const deterministicCount = providerCounts
+    .filter((p) => p.aiProvider === "local-deterministic")
+    .reduce((acc, p) => acc + p._count._all, 0);
+  const llmCount = providerCounts
+    .filter((p) => p.aiProvider !== "local-deterministic")
+    .reduce((acc, p) => acc + p._count._all, 0);
+  const activeSourcesCount = sources.filter((s) => s.isActive).length;
 
   return (
     <div className="space-y-6">
       <div className="grid gap-4 sm:grid-cols-4">
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Registered Sources</CardDescription>
-            <CardTitle className="text-2xl">{sources.length}</CardTitle>
+            <CardDescription>Agent Status</CardDescription>
+            <CardTitle className="text-xl">
+              {isRunning ? "RUNNING" : "IDLE"}
+            </CardTitle>
           </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            Active sources: {activeSourcesCount} / {sources.length}
+          </CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Awaiting Review</CardDescription>
-            <CardTitle className="text-2xl">
-              {countByStatus.get("NEEDS_REVIEW") ?? 0}
+            <CardDescription>Source Checks (OK / Failed)</CardDescription>
+            <CardTitle className="text-xl">
+              {successChecksCount} / {failedChecksCount}
             </CardTitle>
           </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            New discoveries: {extractions.length}
+          </CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Verified / Published</CardDescription>
-            <CardTitle className="text-2xl">
-              {(countByStatus.get("VERIFIED") ?? 0) +
-                (countByStatus.get("PUBLISHED") ?? 0)}
+            <CardDescription>Pending Reviews / Published</CardDescription>
+            <CardTitle className="text-xl">
+              {countByStatus.get("NEEDS_REVIEW") ?? 0} / {publishedOppCount}
             </CardTitle>
           </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            Expired extractions: {countByStatus.get("EXPIRED") ?? 0}
+          </CardContent>
         </Card>
         <Card>
           <CardHeader className="pb-2">
-            <CardDescription>Failed Checks / Expired</CardDescription>
-            <CardTitle className="text-2xl">
-              {failedChecksCount} / {countByStatus.get("EXPIRED") ?? 0}
+            <CardDescription>Extraction Usage (LLM / Det.)</CardDescription>
+            <CardTitle className="text-xl">
+              {llmCount} / {deterministicCount}
             </CardTitle>
           </CardHeader>
+          <CardContent className="text-xs text-muted-foreground">
+            Mode: {aiStatus.mode}
+          </CardContent>
         </Card>
       </div>
 
@@ -107,12 +178,12 @@ async function AgentDashboardContent() {
             <div>
               <CardTitle>Autonomous Discovery Control</CardTitle>
               <CardDescription>
-                Last synchronization: {formatISTDateTime(lastSync)}
+                Last execution: {formatISTDateTime(lastSync)} • Next scheduled
+                due: {formatISTDateTime(nextScheduledAt)}
               </CardDescription>
             </div>
             <Badge variant={aiStatus.llmConfigured ? "default" : "outline"}>
-              Extraction Mode: {aiStatus.mode} ({aiStatus.providerId}:
-              {aiStatus.modelId})
+              {aiStatus.mode} ({aiStatus.providerId}:{aiStatus.modelId})
             </Badge>
           </div>
         </CardHeader>
@@ -120,7 +191,7 @@ async function AgentDashboardContent() {
           {!aiStatus.llmConfigured && (
             <p className="text-xs text-muted-foreground">
               No external LLM API key is configured; running deterministic
-              heuristic extraction (zero external API cost). Set{" "}
+              category-strategy extraction (zero external API cost). Set{" "}
               <code>AI_PROVIDER=openai-compatible</code> and{" "}
               <code>AI_API_KEY</code> to enable LLM extraction.
             </p>
@@ -133,8 +204,8 @@ async function AgentDashboardContent() {
         <CardHeader>
           <CardTitle>Register Official Source</CardTitle>
           <CardDescription>
-            Add official government portals, PDFs, scholarship boards, or career
-            pages for continuous monitoring.
+            Add official portals, RSS/Atom feeds, XML sitemaps, or PDFs for
+            continuous monitoring.
           </CardDescription>
         </CardHeader>
         <CardContent>
@@ -150,9 +221,7 @@ async function AgentDashboardContent() {
         </CardHeader>
         <CardContent className="space-y-3 text-sm">
           {sources.length === 0 ? (
-            <p className="text-muted-foreground">
-              No sources registered yet.
-            </p>
+            <p className="text-muted-foreground">No sources registered yet.</p>
           ) : (
             sources.map((src) => (
               <div
@@ -205,17 +274,25 @@ async function AgentDashboardContent() {
               >
                 <div className="space-y-1">
                   <p className="font-medium">
-                    {ext.sourceDocumentVersion.sourceDocument.title}
+                    {ext.sourceDocumentVersion.sourceDocument.title} (v
+                    {ext.sourceDocumentVersion.version})
                   </p>
                   <p className="text-xs text-muted-foreground">
                     Provider: {ext.aiProvider} ({ext.aiModel}) • Confidence:{" "}
                     {ext.confidenceScore.toString()}
                   </p>
+                  {ext.reviewNotes && (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      {ext.reviewNotes}
+                    </p>
+                  )}
                 </div>
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge
                     variant={
-                      ext.status === "PUBLISHED" || ext.status === "VERIFIED"
+                      ext.status === "PUBLISHED" ||
+                      ext.status === "VERIFIED" ||
+                      ext.status === "UPDATED"
                         ? "secondary"
                         : ext.status === "REJECTED"
                           ? "destructive"
@@ -279,8 +356,8 @@ export default function AdminAgentPage() {
             Opportunity Intelligence Agent
           </h1>
           <p className="text-sm text-muted-foreground">
-            Monitor official sources, review AI extractions, and inspect agent
-            runs.
+            Production operations, source monitoring, AI extractions, and
+            governance.
           </p>
         </div>
         <Link href="/admin">

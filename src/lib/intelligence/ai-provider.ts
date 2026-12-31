@@ -1,3 +1,4 @@
+import { resolveDeterministicStrategy } from "@/lib/intelligence/extraction-strategies";
 import {
   ExtractedOpportunitySchema,
   type ExtractedOpportunityPayload,
@@ -26,173 +27,20 @@ export interface AiProviderStatus {
   modelId: string;
 }
 
-function matchFirst(text: string, patterns: RegExp[]): string | null {
-  for (const p of patterns) {
-    const m = p.exec(text);
-    if (m?.[1]) {
-      return m[1].replace(/\s+/g, " ").trim();
-    }
-  }
-  return null;
-}
-
-function normalizeIndianDate(raw: string | null): string | null {
-  if (!raw) return null;
-  const m = /(\d{2})[.\-/](\d{2})[.\-/](\d{4})/.exec(raw);
-  if (!m) return null;
-  return `${m[3]}-${m[2]}-${m[1]}`;
-}
-
 /**
- * Deterministic regex/heuristic extraction fallback (NOT an LLM).
- * Used only when no external LLM API key is configured. Never invents missing fields.
+ * Deterministic strategy-driven extraction fallback (NOT an LLM).
+ * Used when no external LLM API key is configured. Never invents missing fields.
  */
 export const localDeterministicProvider: AiExtractionProvider = {
   providerId: "local-deterministic",
-  modelId: "heuristic-v1",
+  modelId: "strategy-v2",
   isLlm: false,
 
   async extractStructuredOpportunity(
     input: ExtractionInput,
   ): Promise<ExtractedOpportunityPayload> {
-    const text = input.text;
-    const provenances: Record<string, string> = {};
-
-    const advNo = matchFirst(text, [
-      /(F\.\s*No\.?\s*[A-Z0-9\-/]+)/i,
-      /(Advertisement\s*No\.?\s*[:\-]?\s*[A-Z0-9\-/]+)/i,
-      /(Notice\s*No\.?\s*[:\-]?\s*[A-Z0-9\-/]+)/i,
-    ]);
-    if (advNo) provenances.advertisementNumber = advNo;
-
-    const examTitle = matchFirst(text, [
-      /(Combined Graduate Level Examination,\s*20\d{2})/i,
-      /(Civil Services Examination,\s*20\d{2})/i,
-      /NOTICE\s+([A-Z][A-Za-z0-9\s,&\-()]+20\d{2})/,
-    ]);
-    if (examTitle) provenances.title = examTitle;
-
-    const openRaw = matchFirst(text, [
-      /Dates for submission of online applications\s+(\d{2}[.\-/]\d{2}[.\-/]\d{4})/i,
-      /Application\s*Open(?:ing)?\s*Date\s*[:\-]?\s*(\d{2}[.\-/]\d{2}[.\-/]\d{4})/i,
-    ]);
-    const closeRaw = matchFirst(text, [
-      /Last date and time for receipt of online applications\s+(\d{2}[.\-/]\d{2}[.\-/]\d{4})/i,
-      /Closing\s*Date\s*[:\-]?\s*(\d{2}[.\-/]\d{2}[.\-/]\d{4})/i,
-    ]);
-    const closeTimeRaw = matchFirst(text, [
-      /Last date and time for receipt of online applications\s+\d{2}[.\-/]\d{2}[.\-/]\d{4}\s*\((\d{2}:\d{2})\s*hours\)/i,
-    ]);
-
-    const openDate = normalizeIndianDate(openRaw);
-    const closeDate = normalizeIndianDate(closeRaw);
-    if (openDate) provenances.applicationOpenDate = openRaw ?? openDate;
-    if (closeDate) provenances.applicationCloseDate = closeRaw ?? closeDate;
-
-    const fee = matchFirst(text, [
-      /Fee payable:\s*([^\n]+(?:\n[^\n]+exempted[^\n]*)?)/i,
-      /Application Fee\s*[:\-]?\s*([^\n]+)/i,
-    ]);
-    if (fee) provenances.fee = fee;
-
-    const vacancies = matchFirst(text, [
-      /Tentative vacancies:\s*([^\n.]+)/i,
-      /Total Vacancies\s*[:\-]?\s*([^\n.]+)/i,
-    ]);
-    if (vacancies) provenances.vacancies = vacancies;
-
-    const ageCutoffRaw = matchFirst(text, [
-      /Age limit\s*\(As on\s*(\d{2}[.\-/]\d{2}[.\-/]\d{4})\)/i,
-    ]);
-    const ageCutoff = normalizeIndianDate(ageCutoffRaw);
-    const ageRangeMatch = /(\d{2})-(\d{2})\s*years/i.exec(text);
-    const minAge = ageRangeMatch ? Number(ageRangeMatch[1]) : null;
-    const maxAge = ageRangeMatch ? Number(ageRangeMatch[2]) : null;
-    if (ageRangeMatch) provenances.ageLimits = ageRangeMatch[0];
-
-    const eduQualification = matchFirst(text, [
-      /Essential Educational Qualifications[^:]*:\s*([^\n]+(?:\n[^\n]+){0,3})/i,
-      /(Bachelor(?:'|’|‛|`)?s Degree from a recognized University[^\n.]*)/i,
-    ]);
-    if (eduQualification) {
-      provenances.educationalQualifications = eduQualification.slice(0, 120);
-    }
-
-    const nationality = matchFirst(text, [
-      /4\.\s*Nationality\/Citizenship:\s*([^\n]+(?:\n[^\n]+){0,4})/i,
-    ]);
-    if (nationality) {
-      provenances.nationalityRequirements = nationality.slice(0, 120);
-    }
-
-    const ageRelaxation = matchFirst(text, [
-      /5\.2\s*Permissible relaxation in upper age limit[^\n]*\n([^\n]+(?:\n[^\n]+){0,6})/i,
-    ]);
-    if (ageRelaxation) {
-      provenances.ageRelaxation = ageRelaxation.slice(0, 120);
-    }
-
-    const examDates = matchFirst(text, [
-      /(Tentative Schedule of Tier-I[^\n]+(?:\nTentative Schedule of Tier-II[^\n]+)?)/i,
-    ]);
-    if (examDates) {
-      provenances.examinationDates = examDates.slice(0, 120);
-    }
-
-    const selectionProcedure = matchFirst(text, [
-      /(Scheme of Examination[^\n]+(?:\n[^\n]+){0,3})/i,
-      /(Tier-I \(Computer Based Examination\)[^\n]+)/i,
-    ]);
-    if (selectionProcedure) {
-      provenances.selectionProcedure = selectionProcedure.slice(0, 120);
-    }
-
-    const requiredDocuments = matchFirst(text, [
-      /(Document Verification[^\n]+(?:\n[^\n]+){0,2})/i,
-      /(Matriculation\/Secondary Examination Certificate[^\n]+)/i,
-    ]);
-    if (requiredDocuments) {
-      provenances.requiredDocuments = requiredDocuments.slice(0, 120);
-    }
-
-    const payload: ExtractedOpportunityPayload = {
-      title: examTitle ?? matchFirst(text, [/^([^\n]{10,120})/]),
-      organisation: input.organisationHint || null,
-      categorySlug: input.categorySlugHint || null,
-      examinationOrRecruitmentName: examTitle,
-      advertisementNumber: advNo,
-      description: text.slice(0, 1000).trim() || null,
-      vacancies,
-      eligibilityCriteriaSummary: eduQualification,
-      educationalQualifications: eduQualification,
-      ageLimits:
-        minAge !== null || maxAge !== null || ageCutoff !== null
-          ? {
-              minAgeYears: minAge,
-              maxAgeYears: maxAge,
-              cutoffDate: ageCutoff,
-              rawText: ageRangeMatch ? ageRangeMatch[0] : null,
-            }
-          : null,
-      ageRelaxation,
-      nationalityRequirements: nationality,
-      experienceRequirements: null,
-      applicationOpenDate: openDate,
-      applicationCloseDate: closeDate,
-      applicationCloseTimeIST: closeTimeRaw,
-      examinationDates: examDates,
-      fee,
-      selectionProcedure,
-      requiredDocuments,
-      officialApplicationUrl: input.sourceUrl.includes("ssc.gov.in")
-        ? "https://ssc.gov.in"
-        : input.sourceUrl,
-      officialNotificationUrl: input.sourceUrl,
-      importantInstructions: null,
-      fieldProvenances: provenances,
-    };
-
-    return ExtractedOpportunitySchema.parse(payload);
+    const strategy = resolveDeterministicStrategy(input.categorySlugHint);
+    return strategy.extract(input);
   },
 };
 

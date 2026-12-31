@@ -6,8 +6,11 @@ import {
   parseRetrievedDocument,
   type OcrProvider,
 } from "@/lib/intelligence/document-understanding";
+import type { ExtractedOpportunityPayload } from "@/lib/intelligence/types";
 import { runFiveStageVerification } from "@/lib/intelligence/verification";
 import { prisma } from "@/lib/prisma";
+
+const PIPELINE_ADVISORY_LOCK_KEY = 94827163;
 
 export interface PipelineOptions {
   adminUserId: string;
@@ -43,6 +46,19 @@ export function isSourceDue(
   }
   const intervalMs = source.monitoringFrequencyMinutes * 60_000;
   return now.getTime() - source.lastSuccessAt.getTime() >= intervalMs;
+}
+
+export function detectEligibilityChanges(
+  prev: ExtractedOpportunityPayload | null,
+  next: ExtractedOpportunityPayload,
+): boolean {
+  if (!prev) return false;
+  return (
+    prev.educationalQualifications !== next.educationalQualifications ||
+    prev.ageRelaxation !== next.ageRelaxation ||
+    prev.nationalityRequirements !== next.nationalityRequirements ||
+    JSON.stringify(prev.ageLimits) !== JSON.stringify(next.ageLimits)
+  );
 }
 
 function buildDeadlineDate(
@@ -100,7 +116,12 @@ export async function ingestDocumentUrlForSource(
   }
 
   const parsed = await parseRetrievedDocument(retrieved, options.ocrProvider);
-  if (parsed.kind === "HTML" && parsed.discoveredLinks.length > 0) {
+  if (
+    (parsed.kind === "RSS" ||
+      parsed.kind === "SITEMAP" ||
+      parsed.kind === "HTML") &&
+    parsed.discoveredLinks.length > 0
+  ) {
     const baseHost = new URL(source.officialUrl).hostname.toLowerCase();
     const relevantLinks = parsed.discoveredLinks
       .filter((link) => {
@@ -108,8 +129,9 @@ export async function ingestDocumentUrlForSource(
           const h = new URL(link.url).hostname.toLowerCase();
           const sameDomain = h === baseHost || h.endsWith(`.${baseHost}`);
           const looksRelevant =
+            parsed.kind === "RSS" ||
             link.url.toLowerCase().endsWith(".pdf") ||
-            /exam|recruit|notice|notification|advert|scholarship|fellowship|competition|admission/i.test(
+            /exam|recruit|notice|notification|advert|scholarship|fellowship|competition|admission|intern|job|career/i.test(
               `${link.url} ${link.label}`,
             );
           return sameDomain && looksRelevant;
@@ -119,14 +141,23 @@ export async function ingestDocumentUrlForSource(
       })
       .slice(0, 5);
 
-    if (relevantLinks.length > 0 && parsed.text.length < 400) {
+    const extraPagination = parsed.paginationLinks.slice(0, 1).map((u) => ({
+      url: u,
+      label: "Next Page",
+    }));
+
+    if (
+      parsed.kind === "RSS" ||
+      parsed.kind === "SITEMAP" ||
+      (relevantLinks.length > 0 && parsed.text.length < 400)
+    ) {
       return {
         status: "NO_CHANGE" as const,
         sourceDocumentId: null,
         extractionId: null,
         opportunityId: null,
         published: false,
-        discoveredLinks: relevantLinks,
+        discoveredLinks: [...relevantLinks, ...extraPagination],
       };
     }
   }
@@ -149,8 +180,7 @@ export async function ingestDocumentUrlForSource(
   });
 
   const recommended = verification.stage5ConfidenceAssessment.recommendedStatus;
-  const shouldPublish =
-    Boolean(options.autoPublishVerified) && recommended === "VERIFIED";
+  const newConfidence = verification.stage5ConfidenceAssessment.confidenceScore;
 
   const openDate = buildOpenDate(extracted.applicationOpenDate);
   const closeDate = buildDeadlineDate(
@@ -163,6 +193,9 @@ export async function ingestDocumentUrlForSource(
       verification.stage4DuplicateDetection.matchedOpportunityId;
     let opportunityId = matchedOppId;
     let isRevision = false;
+    let eligibilityChanged = false;
+    let shouldPublish =
+      Boolean(options.autoPublishVerified) && recommended === "VERIFIED";
 
     if (!opportunityId && extracted.title) {
       const opp = await tx.opportunity.create({
@@ -195,37 +228,61 @@ export async function ingestDocumentUrlForSource(
         details: {
           discoveredByAgent: true,
           sourceRegistryId: source.id,
-          confidenceScore:
-            verification.stage5ConfidenceAssessment.confidenceScore,
+          confidenceScore: newConfidence,
         },
       });
     } else if (opportunityId) {
       isRevision = true;
-      if (shouldPublish) {
-        await tx.opportunity.update({
-          where: { id: opportunityId },
-          data: {
-            description: extracted.description ?? undefined,
-            applicationOpenDate: openDate ?? undefined,
-            applicationDeadline: closeDate ?? undefined,
-            fee: extracted.fee ?? undefined,
-            lastVerifiedAt: new Date(),
-            verifiedByAdminId: options.adminUserId,
-            status: "PUBLISHED",
-          },
-        });
+      const previousExtraction = await tx.documentExtraction.findFirst({
+        where: { opportunityId },
+        orderBy: { createdAt: "desc" },
+      });
+      const prevPayload = previousExtraction
+        ? (previousExtraction.extractedPayload as ExtractedOpportunityPayload)
+        : null;
+      const prevConfidence = previousExtraction
+        ? Number(previousExtraction.confidenceScore)
+        : 0;
 
-        await recordAdminAuditLog(tx, {
-          adminUserId: options.adminUserId,
-          action: "UPDATE_OPPORTUNITY",
-          entityType: "OPPORTUNITY",
-          entityId: opportunityId,
-          details: {
-            revisedByAgent: true,
-            sourceRegistryId: source.id,
-            contentHash: retrieved.contentHash,
-          },
+      eligibilityChanged = detectEligibilityChanges(prevPayload, extracted);
+      if (eligibilityChanged) {
+        // Flag eligibility changes for admin review rather than silently auto-publishing
+        shouldPublish = false;
+      }
+
+      // Never overwrite verified fields with missing or lower-confidence extraction
+      if (shouldPublish && newConfidence >= prevConfidence) {
+        const existingOpp = await tx.opportunity.findUnique({
+          where: { id: opportunityId },
         });
+        if (existingOpp) {
+          await tx.opportunity.update({
+            where: { id: opportunityId },
+            data: {
+              description: extracted.description ?? existingOpp.description,
+              applicationOpenDate: openDate ?? existingOpp.applicationOpenDate,
+              applicationDeadline:
+                closeDate ?? existingOpp.applicationDeadline,
+              fee: extracted.fee ?? existingOpp.fee,
+              lastVerifiedAt: new Date(),
+              verifiedByAdminId: options.adminUserId,
+              status: "PUBLISHED",
+            },
+          });
+
+          await recordAdminAuditLog(tx, {
+            adminUserId: options.adminUserId,
+            action: "UPDATE_OPPORTUNITY",
+            entityType: "OPPORTUNITY",
+            entityId: opportunityId,
+            details: {
+              revisedByAgent: true,
+              sourceRegistryId: source.id,
+              contentHash: retrieved.contentHash,
+              eligibilityChanged,
+            },
+          });
+        }
       }
     }
 
@@ -235,7 +292,6 @@ export async function ingestDocumentUrlForSource(
       );
     }
 
-    // Reuse existing SourceDocument for the same (opportunityId, sourceUrl) to version cleanly
     let sourceDoc = await tx.sourceDocument.findFirst({
       where: {
         opportunityId,
@@ -290,32 +346,37 @@ export async function ingestDocumentUrlForSource(
         archiveRef: retrieved.finalUrl,
         supersedesVersionId: previousVersion?.id ?? null,
         verificationStatus:
-          recommended === "VERIFIED"
+          recommended === "VERIFIED" && !eligibilityChanged
             ? "VERIFIED"
             : recommended === "REJECTED"
               ? "CONFLICTING"
               : "PENDING_VERIFICATION",
         verificationEvidence:
-          recommended === "VERIFIED"
-            ? `Auto-verified via 5-stage engine (confidence ${verification.stage5ConfidenceAssessment.confidenceScore})`
+          recommended === "VERIFIED" && !eligibilityChanged
+            ? `Auto-verified via 5-stage engine (confidence ${newConfidence})`
             : null,
         verifiedByAdminId:
-          recommended === "VERIFIED" ? options.adminUserId : null,
-        verifiedAt: recommended === "VERIFIED" ? new Date() : null,
+          recommended === "VERIFIED" && !eligibilityChanged
+            ? options.adminUserId
+            : null,
+        verifiedAt:
+          recommended === "VERIFIED" && !eligibilityChanged ? new Date() : null,
       },
     });
 
-    const extractionStatus = shouldPublish
-      ? isRevision
-        ? "UPDATED"
-        : "PUBLISHED"
-      : recommended === "REJECTED"
-        ? "REJECTED"
-        : recommended === "VERIFIED"
-          ? isRevision
-            ? "UPDATED"
-            : "VERIFIED"
-          : "NEEDS_REVIEW";
+    const extractionStatus = eligibilityChanged
+      ? "NEEDS_REVIEW"
+      : shouldPublish
+        ? isRevision
+          ? "UPDATED"
+          : "PUBLISHED"
+        : recommended === "REJECTED"
+          ? "REJECTED"
+          : recommended === "VERIFIED"
+            ? isRevision
+              ? "UPDATED"
+              : "VERIFIED"
+            : "NEEDS_REVIEW";
 
     const extraction = await tx.documentExtraction.create({
       data: {
@@ -325,10 +386,12 @@ export async function ingestDocumentUrlForSource(
         aiProvider: aiProvider.providerId,
         aiModel: aiProvider.modelId,
         extractedPayload: JSON.parse(JSON.stringify(extracted)),
-        confidenceScore:
-          verification.stage5ConfidenceAssessment.confidenceScore.toFixed(3),
+        confidenceScore: newConfidence.toFixed(3),
         verificationStages: JSON.parse(JSON.stringify(verification)),
         status: extractionStatus,
+        reviewNotes: eligibilityChanged
+          ? "Eligibility criteria changed in revised notification; admin review required."
+          : null,
       },
     });
 
@@ -354,6 +417,7 @@ export async function ingestDocumentUrlForSource(
 
 /**
  * Runs the autonomous Opportunity Discovery & Monitoring pipeline across active due sources.
+ * Uses a PostgreSQL advisory lock to prevent overlapping concurrent workers.
  */
 export async function runDiscoveryPipeline(
   options: PipelineOptions & {
@@ -361,173 +425,203 @@ export async function runDiscoveryPipeline(
     forceCheck?: boolean;
   },
 ) {
-  const now = options.now ?? new Date();
-
-  // Recover stale RUNNING runs older than 15 minutes
-  const staleCutoff = new Date(now.getTime() - 15 * 60_000);
-  await prisma.agentExecutionLog.updateMany({
-    where: {
-      status: "RUNNING",
-      startedAt: { lt: staleCutoff },
-    },
-    data: {
-      status: "FAILED",
-      summary: "Marked FAILED after exceeding 15-minute execution timeout.",
-      finishedAt: now,
-    },
-  });
-
-  const aiProvider = resolveAiProvider();
-  const run = await prisma.agentExecutionLog.create({
-    data: {
+  const lockRows = await prisma.$queryRaw<Array<{ acquired: boolean }>>`
+    SELECT pg_try_advisory_lock(${PIPELINE_ADVISORY_LOCK_KEY}) AS "acquired"
+  `;
+  if (!lockRows[0]?.acquired) {
+    return {
+      id: "skipped-locked",
       agentName: "OpportunityIntelligencePipeline",
       triggerType: options.triggerType ?? "MANUAL",
-      status: "RUNNING",
-      aiProvider: `${aiProvider.providerId}:${aiProvider.modelId}`,
-    },
-  });
-
-  const activeSources = await prisma.sourceRegistry.findMany({
-    where: {
-      isActive: true,
-      ...(options.sourceRegistryIds
-        ? { id: { in: options.sourceRegistryIds } }
-        : {}),
-    },
-    orderBy: { lastCheckedAt: "asc" },
-  });
-
-  const dueSources = options.forceCheck
-    ? activeSources
-    : activeSources.filter((s) => isSourceDue(s, now));
-
-  let sourcesChecked = 0;
-  let documentsRetrieved = 0;
-  let extractionsCreated = 0;
-  let opportunitiesPublished = 0;
-  let errorsCount = 0;
-
-  for (const source of dueSources) {
-    sourcesChecked += 1;
-    try {
-      const outcome = await ingestDocumentUrlForSource(
-        source.id,
-        source.officialUrl,
-        {
-          ...options,
-          agentRunId: run.id,
-        },
-      );
-
-      if (outcome.status === "CREATED") {
-        documentsRetrieved += 1;
-        extractionsCreated += 1;
-        if (outcome.published) {
-          opportunitiesPublished += 1;
-        }
-      }
-
-      for (const link of outcome.discoveredLinks ?? []) {
-        try {
-          const child = await ingestDocumentUrlForSource(source.id, link.url, {
-            ...options,
-            agentRunId: run.id,
-          });
-          if (child.status === "CREATED") {
-            documentsRetrieved += 1;
-            extractionsCreated += 1;
-            if (child.published) {
-              opportunitiesPublished += 1;
-            }
-          }
-        } catch {
-          // Individual linked document failure does not abort portal monitoring
-        }
-      }
-
-      await prisma.$transaction([
-        prisma.sourceCheckLog.create({
-          data: {
-            sourceRegistryId: source.id,
-            agentRunId: run.id,
-            status: outcome.status === "NO_CHANGE" ? "NO_CHANGE" : "SUCCESS",
-            httpStatus: 200,
-            discoveredUrlsCount: outcome.status === "CREATED" ? 1 : 0,
-          },
-        }),
-        prisma.sourceRegistry.update({
-          where: { id: source.id },
-          data: {
-            lastCheckedAt: now,
-            lastSuccessAt: now,
-            lastDiscoveredAt:
-              outcome.status === "CREATED" ? now : source.lastDiscoveredAt,
-            consecutiveFailures: 0,
-            nextRetryAt: null,
-            reliability: "HIGH",
-          },
-        }),
-      ]);
-    } catch (err) {
-      errorsCount += 1;
-      const failures = source.consecutiveFailures + 1;
-      const backoffMinutes = Math.min(24 * 60, 15 * 2 ** (failures - 1));
-      const nextRetryAt = new Date(
-        now.getTime() + backoffMinutes * 60 * 1000,
-      );
-
-      await prisma.$transaction([
-        prisma.sourceCheckLog.create({
-          data: {
-            sourceRegistryId: source.id,
-            agentRunId: run.id,
-            status: "FAILED",
-            errorMessage:
-              err instanceof Error ? err.message : "Unknown source error",
-          },
-        }),
-        prisma.sourceRegistry.update({
-          where: { id: source.id },
-          data: {
-            lastCheckedAt: now,
-            consecutiveFailures: failures,
-            nextRetryAt,
-            reliability: failures >= 3 ? "LOW" : source.reliability,
-          },
-        }),
-      ]);
-    }
+      status: "PARTIAL" as const,
+      aiProvider: "skipped",
+      sourcesChecked: 0,
+      documentsRetrieved: 0,
+      extractionsCreated: 0,
+      opportunitiesPublished: 0,
+      errorsCount: 0,
+      summary:
+        "Skipped: another intelligence worker already holds the advisory lock.",
+      startedAt: new Date(),
+      finishedAt: new Date(),
+    };
   }
 
-  // Mark expired extractions whose opportunity deadline has passed
-  await prisma.documentExtraction.updateMany({
-    where: {
-      status: { in: ["VERIFIED", "PUBLISHED"] },
-      opportunity: {
-        applicationDeadline: { lt: now },
+  try {
+    const now = options.now ?? new Date();
+
+    const staleCutoff = new Date(now.getTime() - 15 * 60_000);
+    await prisma.agentExecutionLog.updateMany({
+      where: {
+        status: "RUNNING",
+        startedAt: { lt: staleCutoff },
       },
-    },
-    data: { status: "EXPIRED" },
-  });
+      data: {
+        status: "FAILED",
+        summary: "Marked FAILED after exceeding 15-minute execution timeout.",
+        finishedAt: now,
+      },
+    });
 
-  const finalStatus =
-    errorsCount === 0
-      ? "SUCCEEDED"
-      : sourcesChecked === errorsCount && sourcesChecked > 0
-        ? "FAILED"
-        : "PARTIAL";
+    const aiProvider = resolveAiProvider();
+    const run = await prisma.agentExecutionLog.create({
+      data: {
+        agentName: "OpportunityIntelligencePipeline",
+        triggerType: options.triggerType ?? "MANUAL",
+        status: "RUNNING",
+        aiProvider: `${aiProvider.providerId}:${aiProvider.modelId}`,
+      },
+    });
 
-  return prisma.agentExecutionLog.update({
-    where: { id: run.id },
-    data: {
-      status: finalStatus,
-      sourcesChecked,
-      documentsRetrieved,
-      extractionsCreated,
-      opportunitiesPublished,
-      errorsCount,
-      summary: `Checked ${sourcesChecked} due source(s) (of ${activeSources.length} active), retrieved ${documentsRetrieved} new doc(s), created ${extractionsCreated} extraction(s), published ${opportunitiesPublished}, errors ${errorsCount}.`,
-      finishedAt: new Date(),
-    },
-  });
+    const activeSources = await prisma.sourceRegistry.findMany({
+      where: {
+        isActive: true,
+        ...(options.sourceRegistryIds
+          ? { id: { in: options.sourceRegistryIds } }
+          : {}),
+      },
+      orderBy: { lastCheckedAt: "asc" },
+    });
+
+    const dueSources = options.forceCheck
+      ? activeSources
+      : activeSources.filter((s) => isSourceDue(s, now));
+
+    let sourcesChecked = 0;
+    let documentsRetrieved = 0;
+    let extractionsCreated = 0;
+    let opportunitiesPublished = 0;
+    let errorsCount = 0;
+
+    for (const source of dueSources) {
+      sourcesChecked += 1;
+      try {
+        const outcome = await ingestDocumentUrlForSource(
+          source.id,
+          source.officialUrl,
+          {
+            ...options,
+            agentRunId: run.id,
+          },
+        );
+
+        if (outcome.status === "CREATED") {
+          documentsRetrieved += 1;
+          extractionsCreated += 1;
+          if (outcome.published) {
+            opportunitiesPublished += 1;
+          }
+        }
+
+        for (const link of outcome.discoveredLinks ?? []) {
+          try {
+            const child = await ingestDocumentUrlForSource(
+              source.id,
+              link.url,
+              {
+                ...options,
+                agentRunId: run.id,
+              },
+            );
+            if (child.status === "CREATED") {
+              documentsRetrieved += 1;
+              extractionsCreated += 1;
+              if (child.published) {
+                opportunitiesPublished += 1;
+              }
+            }
+          } catch {
+            // Individual linked document failure does not abort portal monitoring
+          }
+        }
+
+        await prisma.$transaction([
+          prisma.sourceCheckLog.create({
+            data: {
+              sourceRegistryId: source.id,
+              agentRunId: run.id,
+              status: outcome.status === "NO_CHANGE" ? "NO_CHANGE" : "SUCCESS",
+              httpStatus: 200,
+              discoveredUrlsCount: outcome.status === "CREATED" ? 1 : 0,
+            },
+          }),
+          prisma.sourceRegistry.update({
+            where: { id: source.id },
+            data: {
+              lastCheckedAt: now,
+              lastSuccessAt: now,
+              lastDiscoveredAt:
+                outcome.status === "CREATED" ? now : source.lastDiscoveredAt,
+              consecutiveFailures: 0,
+              nextRetryAt: null,
+              reliability: "HIGH",
+            },
+          }),
+        ]);
+      } catch (err) {
+        errorsCount += 1;
+        const failures = source.consecutiveFailures + 1;
+        const backoffMinutes = Math.min(24 * 60, 15 * 2 ** (failures - 1));
+        const nextRetryAt = new Date(
+          now.getTime() + backoffMinutes * 60 * 1000,
+        );
+
+        await prisma.$transaction([
+          prisma.sourceCheckLog.create({
+            data: {
+              sourceRegistryId: source.id,
+              agentRunId: run.id,
+              status: "FAILED",
+              errorMessage:
+                err instanceof Error ? err.message : "Unknown source error",
+            },
+          }),
+          prisma.sourceRegistry.update({
+            where: { id: source.id },
+            data: {
+              lastCheckedAt: now,
+              consecutiveFailures: failures,
+              nextRetryAt,
+              reliability: failures >= 3 ? "LOW" : source.reliability,
+            },
+          }),
+        ]);
+      }
+    }
+
+    await prisma.documentExtraction.updateMany({
+      where: {
+        status: { in: ["VERIFIED", "PUBLISHED"] },
+        opportunity: {
+          applicationDeadline: { lt: now },
+        },
+      },
+      data: { status: "EXPIRED" },
+    });
+
+    const finalStatus =
+      errorsCount === 0
+        ? "SUCCEEDED"
+        : sourcesChecked === errorsCount && sourcesChecked > 0
+          ? "FAILED"
+          : "PARTIAL";
+
+    return prisma.agentExecutionLog.update({
+      where: { id: run.id },
+      data: {
+        status: finalStatus,
+        sourcesChecked,
+        documentsRetrieved,
+        extractionsCreated,
+        opportunitiesPublished,
+        errorsCount,
+        summary: `Checked ${sourcesChecked} due source(s) (of ${activeSources.length} active), retrieved ${documentsRetrieved} new doc(s), created ${extractionsCreated} extraction(s), published ${opportunitiesPublished}, errors ${errorsCount}.`,
+        finishedAt: new Date(),
+      },
+    });
+  } finally {
+    await prisma.$queryRaw`
+      SELECT pg_advisory_unlock(${PIPELINE_ADVISORY_LOCK_KEY})
+    `;
+  }
 }

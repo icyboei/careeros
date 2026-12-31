@@ -1,14 +1,26 @@
+import { timingSafeEqual } from "node:crypto";
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth-guards";
 import { runDiscoveryPipeline } from "@/lib/intelligence/orchestrator";
 import { prisma } from "@/lib/prisma";
 
+function safeTokenMatch(expected: string, actual: string): boolean {
+  const a = Buffer.from(expected, "utf8");
+  const b = Buffer.from(actual, "utf8");
+  if (a.length !== b.length) return false;
+  return timingSafeEqual(a, b);
+}
+
 export async function POST(request: Request) {
   const cronSecret = process.env.CRON_SECRET;
   const authHeader = request.headers.get("authorization") ?? "";
+  const bearerToken = authHeader.startsWith("Bearer ")
+    ? authHeader.slice(7)
+    : "";
+
   const hasValidCronSecret =
     Boolean(cronSecret && cronSecret.length >= 16) &&
-    authHeader === `Bearer ${cronSecret}`;
+    safeTokenMatch(cronSecret!, bearerToken);
 
   let adminUserId: string | null = null;
 
