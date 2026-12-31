@@ -12,6 +12,8 @@ import {
 } from "@/lib/intelligence/document-understanding";
 import {
   detectEligibilityChanges,
+  isNonOpportunityNoiseLink,
+  isOpportunityRelevantLink,
   isSourceDue,
 } from "@/lib/intelligence/orchestrator";
 import { runFiveStageVerification } from "@/lib/intelligence/verification";
@@ -271,5 +273,48 @@ describe("opportunity intelligence engine", () => {
     expect(badDates.stage5ConfidenceAssessment.recommendedStatus).toBe(
       "REJECTED",
     );
+  });
+
+  it("filters out administrative noise PDFs/pages while retaining opportunity notifications", () => {
+    expect(
+      isNonOpportunityNoiseLink(
+        "https://scholarships.gov.in/public/FAQ/DNO_SNO_FAQs_21122023_updated.pdf",
+        "DNO SNO FAQs",
+      ),
+    ).toBe(true);
+    expect(
+      isNonOpportunityNoiseLink(
+        "https://scholarships.gov.in/public/userManual/NSPInstituteKYCRegistrationUserManualV1.2.pdf",
+        "Institute KYC",
+      ),
+    ).toBe(true);
+    expect(
+      isOpportunityRelevantLink(
+        "HTML",
+        "https://scholarships.gov.in/public/nodalOfficersList/grievance_redressal_officer1.pdf",
+        "Grievance Redressal Officers",
+      ),
+    ).toBe(false);
+    expect(
+      isOpportunityRelevantLink(
+        "HTML",
+        "https://www.sih.gov.in/letters/Guidelines-how-to-apply-college.pdf",
+        "How to apply",
+      ),
+    ).toBe(false);
+    expect(
+      isOpportunityRelevantLink(
+        "HTML",
+        "https://www.sih.gov.in/letters/2026/SIH%202026%20Guidelines.pdf",
+        "SIH 2026 Guidelines",
+      ),
+    ).toBe(true);
+    expect(
+      isOpportunityRelevantLink(
+        "HTML",
+        "https://ssc.gov.in/api/attachment/uploads/masterData/NoticeBoards/Notice_of_adv_cgl_2026.pdf",
+        "Notice of CGL Examination 2026",
+      ),
+    ).toBe(true);
   });
 });

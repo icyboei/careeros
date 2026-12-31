@@ -32,6 +32,18 @@ export function getMaxGraduationYear(): number {
   return getISTDateParts().year + 6;
 }
 
+export function parseCsvList(raw: string | null | undefined): string[] {
+  if (!raw) return [];
+  return Array.from(
+    new Set(
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter((s) => s.length > 0 && s.length <= 60),
+    ),
+  ).slice(0, 25);
+}
+
 export const profileInputSchema = z
   .object({
     name: z
@@ -95,6 +107,34 @@ export const profileInputSchema = z
       .nullable()
       .optional()
       .transform((v) => v ?? null),
+    nationality: z
+      .string()
+      .trim()
+      .max(80, "Nationality must be 80 characters or fewer.")
+      .nullable()
+      .optional()
+      .transform((v) => (v && v.length > 0 ? v : null)),
+    workExperienceMonths: z.coerce
+      .number()
+      .int("Work experience must be whole months.")
+      .min(0, "Work experience cannot be negative.")
+      .max(720, "Work experience looks too high.")
+      .nullable()
+      .optional()
+      .transform((v) => (v === undefined ? null : v)),
+    skills: z.array(z.string().trim().min(1).max(60)).max(25).default([]),
+    preferredCountries: z
+      .array(z.string().trim().toUpperCase().min(2).max(2))
+      .max(20)
+      .default([]),
+    preferredSectors: z
+      .array(z.string().trim().min(1).max(60))
+      .max(20)
+      .default([]),
+    careerInterests: z
+      .array(z.string().trim().min(1).max(60))
+      .max(20)
+      .default([]),
   })
   .refine(
     (data) => {

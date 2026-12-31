@@ -14,9 +14,9 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: APP_CONFIG.name,
+  title: `${APP_CONFIG.name} — Universal Opportunity Intelligence`,
   description:
-    "Verified government examinations and scholarships in India with transparent eligibility checks.",
+    "Discover verified examinations, scholarships, fellowships, internships, and career opportunities from official sources with deterministic eligibility checks and a grounded assistant.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

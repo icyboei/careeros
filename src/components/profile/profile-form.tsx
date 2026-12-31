@@ -26,6 +26,12 @@ export interface ProfileFormInitialValues {
   reservationCategory: string;
   gender: string;
   disabilityStatus: string;
+  nationality: string;
+  workExperienceMonths: string;
+  skills: string;
+  preferredCountries: string;
+  preferredSectors: string;
+  careerInterests: string;
 }
 
 interface ProfileFormProps {
@@ -307,6 +313,91 @@ export function ProfileForm({
               <option value="no">No</option>
               <option value="yes">Yes (PwBD)</option>
             </select>
+          </div>
+        </div>
+      </div>
+
+      <div className="space-y-4 rounded-md border border-stone-200 bg-stone-50/60 p-4">
+        <div>
+          <h3 className="text-sm font-semibold text-slate-900">
+            Global Career Preferences &amp; Experience (Optional)
+          </h3>
+          <p className="text-xs text-slate-600">
+            Used to personalize opportunity discovery, global eligibility checks,
+            and CareerOS assistant answers.
+          </p>
+        </div>
+
+        <div className="grid gap-4 sm:grid-cols-2">
+          <div className="space-y-2">
+            <Label htmlFor="nationality">Nationality / Citizenship</Label>
+            <Input
+              id="nationality"
+              name="nationality"
+              defaultValue={initialValues.nationality}
+              placeholder="e.g. Indian"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="workExperienceMonths">
+              Work Experience (months)
+            </Label>
+            <Input
+              id="workExperienceMonths"
+              name="workExperienceMonths"
+              type="number"
+              min={0}
+              max={720}
+              defaultValue={initialValues.workExperienceMonths}
+              placeholder="e.g. 12"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="skills">Skills (comma-separated)</Label>
+            <Input
+              id="skills"
+              name="skills"
+              defaultValue={initialValues.skills}
+              placeholder="e.g. Python, SQL, Public Policy"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="preferredCountries">
+              Preferred Countries (ISO-2 codes)
+            </Label>
+            <Input
+              id="preferredCountries"
+              name="preferredCountries"
+              defaultValue={initialValues.preferredCountries}
+              placeholder="e.g. IN, US, DE, GB"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="preferredSectors">
+              Preferred Sectors (comma-separated)
+            </Label>
+            <Input
+              id="preferredSectors"
+              name="preferredSectors"
+              defaultValue={initialValues.preferredSectors}
+              placeholder="e.g. Government, Banking, Research, Software"
+            />
+          </div>
+
+          <div className="space-y-2">
+            <Label htmlFor="careerInterests">
+              Career Interests (comma-separated)
+            </Label>
+            <Input
+              id="careerInterests"
+              name="careerInterests"
+              defaultValue={initialValues.careerInterests}
+              placeholder="e.g. Civil Services, Scholarships, AI"
+            />
           </div>
         </div>
       </div>

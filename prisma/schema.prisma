@@ -135,6 +135,52 @@ enum ExtractionStatus {
   REJECTED
 }
 
+enum DiscoveryStrategy {
+  AUTO
+  HTML_LISTING
+  RSS_ATOM
+  SITEMAP
+  DIRECT_DOCUMENT
+  API_JSON
+}
+
+enum SourceAuthorityTier {
+  OFFICIAL_PRIMARY
+  OFFICIAL_PARTNER
+  DISCOVERY_SECONDARY
+}
+
+enum SavedOpportunityProgress {
+  SAVED
+  PLANNING
+  PREPARING
+  APPLIED
+  SUBMITTED
+  RESULT_AWAITED
+  COMPLETED
+  ARCHIVED
+}
+
+enum OpportunityChangeType {
+  NEW_DISCOVERY
+  REVISION
+  DEADLINE_UPDATE
+  ELIGIBILITY_CHANGE
+  CORRECTION_NOTICE
+  ADMIT_CARD_UPDATE
+  EXAM_SCHEDULE_UPDATE
+  RESULT_ANNOUNCEMENT
+  FEE_UPDATE
+  WITHDRAWAL
+}
+
+enum AiOperationType {
+  EXTRACTION
+  CLASSIFICATION
+  CHAT
+  SUMMARIZATION
+}
+
 model User {
   id                     String                  @id @default(cuid())
   name                   String
@@ -160,6 +206,7 @@ model User {
   eligibilityEvaluations EligibilityEvaluation[]
   savedOpportunities     SavedOpportunity[]
   reviewedExtractions    DocumentExtraction[]    @relation("ReviewedExtractions")
+  chatConversations      ChatConversation[]
 
   @@map("user")
 }
@@ -176,11 +223,17 @@ model UserProfile {
   marksType           MarksType
   marksValue          Decimal              @db.Decimal(5, 2)
   stateOfDomicile     String
-  reservationCategory ReservationCategory?
-  gender              GenderOption?
-  disabilityStatus    Boolean?
-  createdAt           DateTime             @default(now())
-  updatedAt           DateTime             @updatedAt
+  reservationCategory  ReservationCategory?
+  gender               GenderOption?
+  disabilityStatus     Boolean?
+  nationality          String?
+  workExperienceMonths Int?
+  skills               String[]             @default([])
+  preferredCountries   String[]             @default([])
+  preferredSectors     String[]             @default([])
+  careerInterests      String[]             @default([])
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
 
   @@map("user_profile")
 }
@@ -307,6 +360,7 @@ model Opportunity {
   eligibilityEvaluations EligibilityEvaluation[]
   savedByUsers           SavedOpportunity[]
   documentExtractions    DocumentExtraction[]
+  changeEvents           OpportunityChangeEvent[]
 
   @@index([status, countryCode])
   @@index([categoryId])
@@ -369,6 +423,7 @@ model SourceDocumentVersion {
   ruleSetLinks         RuleSetSource[]
   criterionProvenances CriterionSourceProvenance[]
   extractions          DocumentExtraction[]
+  changeEvents         OpportunityChangeEvent[]
 
   @@unique([sourceDocumentId, version])
   @@index([verificationStatus])
@@ -481,12 +536,15 @@ model EligibilityEvaluation {
 }
 
 model SavedOpportunity {
-  id            String      @id @default(cuid())
-  userId        String
-  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
-  opportunityId String
-  opportunity   Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
-  savedAt       DateTime    @default(now())
+  id             String                   @id @default(cuid())
+  userId         String
+  user           User                     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  opportunityId  String
+  opportunity    Opportunity              @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  progressStatus SavedOpportunityProgress @default(SAVED)
+  personalNotes  String?
+  savedAt        DateTime                 @default(now())
+  updatedAt      DateTime                 @default(now()) @updatedAt
 
   @@unique([userId, opportunityId])
   @@index([userId, savedAt])
@@ -502,13 +560,16 @@ model SourceRegistry {
   categoryId                 String
   category                   Category          @relation(fields: [categoryId], references: [id])
   sourceType                 SourceType
-  monitoringFrequencyMinutes Int               @default(1440)
-  isActive                   Boolean           @default(true)
-  reliability                SourceReliability @default(UNKNOWN)
+  discoveryStrategy          DiscoveryStrategy   @default(AUTO)
+  authorityTier              SourceAuthorityTier @default(OFFICIAL_PRIMARY)
+  monitoringFrequencyMinutes Int                 @default(1440)
+  isActive                   Boolean             @default(true)
+  reliability                SourceReliability   @default(UNKNOWN)
   lastCheckedAt              DateTime?
   lastSuccessAt              DateTime?
   lastDiscoveredAt           DateTime?
-  consecutiveFailures        Int               @default(0)
+  lastError                  String?
+  consecutiveFailures        Int                 @default(0)
   nextRetryAt                DateTime?
   createdAt                  DateTime          @default(now())
   updatedAt                  DateTime          @updatedAt
@@ -576,4 +637,68 @@ model DocumentExtraction {
   @@index([status, createdAt])
   @@index([sourceDocumentVersionId])
   @@map("document_extraction")
+}
+
+model OpportunityChangeEvent {
+  id                      String                 @id @default(cuid())
+  opportunityId           String
+  opportunity             Opportunity            @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  sourceDocumentVersionId String?
+  sourceDocumentVersion   SourceDocumentVersion? @relation(fields: [sourceDocumentVersionId], references: [id], onDelete: SetNull)
+  changeType              OpportunityChangeType
+  summary                 String
+  details                 Json?
+  detectedAt              DateTime               @default(now())
+
+  @@index([opportunityId, detectedAt])
+  @@index([changeType, detectedAt])
+  @@map("opportunity_change_event")
+}
+
+model AiUsageLog {
+  id               String          @id @default(cuid())
+  providerId       String
+  modelId          String
+  operation        AiOperationType
+  promptTokens     Int             @default(0)
+  completionTokens Int             @default(0)
+  totalTokens      Int             @default(0)
+  estimatedCostUsd Decimal         @default(0) @db.Decimal(10, 6)
+  latencyMs        Int             @default(0)
+  status           String
+  errorMessage     String?
+  createdAt        DateTime        @default(now())
+
+  @@index([providerId, createdAt])
+  @@index([operation, createdAt])
+  @@map("ai_usage_log")
+}
+
+model ChatConversation {
+  id        String        @id @default(cuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title     String
+  createdAt DateTime      @default(now())
+  updatedAt DateTime      @updatedAt
+  messages  ChatMessage[]
+
+  @@index([userId, updatedAt])
+  @@map("chat_conversation")
+}
+
+model ChatMessage {
+  id             String           @id @default(cuid())
+  conversationId String
+  conversation   ChatConversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           String
+  content        String
+  citations      Json?
+  groundingMode  String?
+  aiProvider     String?
+  aiModel        String?
+  createdAt      DateTime         @default(now())
+
+  @@index([conversationId, createdAt])
+  @@map("chat_message")
 }

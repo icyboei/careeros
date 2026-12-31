@@ -2,6 +2,8 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
+import { DocumentDoodle } from "@/components/brand/doodles";
+import { AppShell } from "@/components/layout/app-shell";
 import { EligibilityChecker } from "@/components/opportunities/eligibility-checker";
 import { SaveOpportunityButton } from "@/components/opportunities/save-opportunity-button";
 import { Badge } from "@/components/ui/badge";
@@ -47,17 +49,64 @@ async function OpportunityDetailContent({
   }
 
   const closed = isOpportunityClosed(opportunity.applicationDeadline);
+  const latestExt = opportunity.documentExtractions[0] ?? null;
+  const payload = (latestExt?.extractedPayload ?? null) as Record<
+    string,
+    unknown
+  > | null;
+
+  const extraFacts = [
+    ["Vacancies", payload?.vacancies],
+    ["Advertisement No.", payload?.advertisementNumber],
+    ["Educational Qualifications", payload?.educationalQualifications],
+    ["Age Relaxation", payload?.ageRelaxation],
+    ["Nationality Requirements", payload?.nationalityRequirements],
+    ["Experience Requirements", payload?.experienceRequirements],
+    ["Physical / Medical Standards", payload?.physicalOrMedicalRequirements],
+    ["Examination Dates", payload?.examinationDates],
+    ["Admit Card Date", payload?.admitCardDate],
+    ["Result Date", payload?.resultDate],
+    ["Selection Procedure", payload?.selectionProcedure],
+    ["Syllabus Summary", payload?.syllabusSummary],
+    ["Required Documents", payload?.requiredDocuments],
+  ].filter(
+    (entry): entry is [string, string] =>
+      typeof entry[1] === "string" && entry[1].trim().length > 0,
+  );
 
   return (
     <div className="space-y-6">
-      <Card>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Link href="/opportunities">
+          <Button variant="outline" size="sm">
+            Back to Explore
+          </Button>
+        </Link>
+        <Link href={`/assistant?opportunityId=${opportunity.id}`}>
+          <Button
+            size="sm"
+            variant="outline"
+            className="border-teal-300 bg-teal-50/60 text-teal-900 hover:bg-teal-50"
+          >
+            Ask Assistant about this opportunity
+          </Button>
+        </Link>
+      </div>
+
+      <Card className="border-stone-200 bg-white shadow-xs">
         <CardHeader>
           <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <CardTitle className="text-2xl">{opportunity.title}</CardTitle>
-              <CardDescription className="mt-1">
-                {opportunity.organisation} • {opportunity.category.name}
-              </CardDescription>
+            <div className="flex items-start gap-3">
+              <DocumentDoodle className="hidden h-12 w-12 shrink-0 sm:block" />
+              <div>
+                <CardTitle className="text-2xl text-slate-900">
+                  {opportunity.title}
+                </CardTitle>
+                <CardDescription className="mt-1">
+                  {opportunity.organisation} • {opportunity.category.name} •{" "}
+                  {opportunity.countryCode}
+                </CardDescription>
+              </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
               {session && (
@@ -78,28 +127,28 @@ async function OpportunityDetailContent({
           </div>
         </CardHeader>
         <CardContent className="space-y-6">
-          <div className="grid gap-4 rounded-md border p-4 text-sm sm:grid-cols-2">
+          <div className="grid gap-4 rounded-xl border border-stone-200 bg-stone-50/70 p-4 text-sm sm:grid-cols-2">
             <div>
-              <p className="text-muted-foreground">Application open date</p>
-              <p className="font-medium">
+              <p className="text-xs text-slate-500">Application open date</p>
+              <p className="font-medium text-slate-900">
                 {formatISTDateTime(opportunity.applicationOpenDate)}
               </p>
             </div>
             <div>
-              <p className="text-muted-foreground">Application deadline</p>
-              <p className="font-medium">
+              <p className="text-xs text-slate-500">Application deadline</p>
+              <p className="font-medium text-slate-900">
                 {formatISTDateTime(opportunity.applicationDeadline)}
               </p>
             </div>
             <div>
-              <p className="text-muted-foreground">Fee</p>
-              <p className="font-medium">
+              <p className="text-xs text-slate-500">Fee</p>
+              <p className="font-medium text-slate-900">
                 {formatOptionalText(opportunity.fee)}
               </p>
             </div>
             <div>
-              <p className="text-muted-foreground">Last verified</p>
-              <p className="font-medium">
+              <p className="text-xs text-slate-500">Last verified</p>
+              <p className="font-medium text-slate-900">
                 {formatISTDate(opportunity.lastVerifiedAt)}
                 {opportunity.verifiedByAdmin
                   ? ` by ${opportunity.verifiedByAdmin.name}`
@@ -109,29 +158,78 @@ async function OpportunityDetailContent({
           </div>
 
           <div className="space-y-2">
-            <h2 className="text-base font-semibold">Description</h2>
-            <p className="whitespace-pre-line text-sm leading-relaxed text-muted-foreground">
+            <h2 className="text-base font-semibold text-slate-900">
+              Description
+            </h2>
+            <p className="whitespace-pre-line text-sm leading-relaxed text-slate-600">
               {opportunity.description}
             </p>
           </div>
 
-          <div className="rounded-md border bg-muted/40 p-4 text-sm">
-            <p className="font-medium">Official Source</p>
+          {extraFacts.length > 0 && (
+            <div className="space-y-3">
+              <h2 className="text-base font-semibold text-slate-900">
+                Extracted Notification Details
+              </h2>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {extraFacts.map(([label, val]) => (
+                  <div
+                    key={label}
+                    className="rounded-lg border border-stone-200 bg-white p-3 text-xs"
+                  >
+                    <p className="font-medium text-slate-500">{label}</p>
+                    <p className="mt-1 whitespace-pre-line text-slate-800">
+                      {val}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {opportunity.changeEvents.length > 0 && (
+            <div className="space-y-2">
+              <h2 className="text-base font-semibold text-slate-900">
+                Revision &amp; Update History
+              </h2>
+              <div className="space-y-2">
+                {opportunity.changeEvents.map((evt) => (
+                  <div
+                    key={evt.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-stone-200 bg-stone-50/50 px-3 py-2 text-xs"
+                  >
+                    <div>
+                      <span className="font-medium text-slate-900">
+                        {evt.changeType.replace(/_/g, " ")}
+                      </span>{" "}
+                      — <span className="text-slate-600">{evt.summary}</span>
+                    </div>
+                    <span className="text-slate-500">
+                      {formatISTDateTime(evt.detectedAt)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="rounded-xl border border-stone-200 bg-stone-50/70 p-4 text-sm">
+            <p className="font-medium text-slate-900">Official Source</p>
             {opportunity.officialSourceUrl ? (
               <p className="mt-1 break-all">
                 <a
                   href={opportunity.officialSourceUrl}
                   target="_blank"
                   rel="noopener noreferrer"
-                  className="text-primary underline"
+                  className="text-teal-800 underline hover:text-teal-950"
                 >
                   {opportunity.officialSourceUrl}
                 </a>
               </p>
             ) : (
-              <p className="mt-1 text-muted-foreground">Not stated</p>
+              <p className="mt-1 text-slate-500">Not stated</p>
             )}
-            <p className="mt-2 text-xs text-muted-foreground">
+            <p className="mt-2 text-xs text-slate-500">
               Always confirm all dates, fees, and eligibility details on the
               official source before applying.
             </p>
@@ -174,22 +272,16 @@ export default function OpportunityDetailPage({
   params: Promise<{ id: string }>;
 }) {
   return (
-    <main className="mx-auto w-full max-w-3xl flex-1 px-6 py-10">
-      <div className="mb-6">
-        <Link href="/opportunities">
-          <Button variant="outline">Back to opportunities</Button>
-        </Link>
-      </div>
-
+    <AppShell activeNav="explore">
       <Suspense
         fallback={
-          <p className="text-sm text-muted-foreground">
+          <p className="py-12 text-center text-sm text-slate-500">
             Loading opportunity details...
           </p>
         }
       >
         <OpportunityDetailContent paramsPromise={params} />
       </Suspense>
-    </main>
+    </AppShell>
   );
 }

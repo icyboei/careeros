@@ -18,7 +18,7 @@ import {
 } from "@/components/ui/card";
 import { requireAdminUser } from "@/lib/auth-guards";
 import { formatISTDateTime } from "@/lib/dates";
-import { getAiProviderStatus } from "@/lib/intelligence/ai-provider";
+import { getAiProviderHealth } from "@/lib/intelligence/ai-provider";
 import { getActiveCategories } from "@/lib/opportunity-queries";
 import { prisma } from "@/lib/prisma";
 
@@ -57,7 +57,7 @@ async function AgentDashboardContent() {
   await connection();
   await requireAdminUser();
   const now = new Date();
-  const aiStatus = getAiProviderStatus();
+  const aiStatus = await getAiProviderHealth(now);
 
   const [
     categories,
@@ -69,6 +69,7 @@ async function AgentDashboardContent() {
     publishedOppCount,
     statusCounts,
     providerCounts,
+    recentChanges,
   ] = await Promise.all([
     getActiveCategories(),
     prisma.sourceRegistry.findMany({
@@ -104,6 +105,13 @@ async function AgentDashboardContent() {
     prisma.documentExtraction.groupBy({
       by: ["aiProvider"],
       _count: { _all: true },
+    }),
+    prisma.opportunityChangeEvent.findMany({
+      include: {
+        opportunity: { select: { id: true, title: true } },
+      },
+      orderBy: { detectedAt: "desc" },
+      take: 12,
     }),
   ]);
 
@@ -191,11 +199,32 @@ async function AgentDashboardContent() {
           {!aiStatus.llmConfigured && (
             <p className="text-xs text-muted-foreground">
               No external LLM API key is configured; running deterministic
-              category-strategy extraction (zero external API cost). Set{" "}
-              <code>AI_PROVIDER=openai-compatible</code> and{" "}
-              <code>AI_API_KEY</code> to enable LLM extraction.
+              universal extraction (zero external API cost). Set{" "}
+              <code>AI_PROVIDER=openai-compatible</code> (or{" "}
+              <code>gemini</code>) and <code>AI_API_KEY</code> (or{" "}
+              <code>GEMINI_API_KEY</code>) to enable LLM extraction and chat.
             </p>
           )}
+          <div className="grid gap-3 rounded-md border bg-muted/40 p-3 text-xs sm:grid-cols-4">
+            <div>
+              <span className="text-muted-foreground">AI Calls (24h):</span>{" "}
+              <span className="font-medium">{aiStatus.totalCalls24h}</span>
+            </div>
+            <div>
+              <span className="text-muted-foreground">Errors (24h):</span>{" "}
+              <span className="font-medium">{aiStatus.errorCalls24h}</span>
+            </div>
+            <div>
+              <span className="text-muted-foreground">Tokens (24h):</span>{" "}
+              <span className="font-medium">{aiStatus.totalTokens24h}</span>
+            </div>
+            <div>
+              <span className="text-muted-foreground">Est. Cost / Avg Latency:</span>{" "}
+              <span className="font-medium">
+                ${aiStatus.estimatedCostUsd24h.toFixed(4)} / {aiStatus.avgLatencyMs24h}ms
+              </span>
+            </div>
+          </div>
           <TriggerSyncButton />
         </CardContent>
       </Card>
@@ -236,13 +265,19 @@ async function AgentDashboardContent() {
                     {src.officialUrl}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    Reliability: {src.reliability} • Every{" "}
+                    Tier: {src.authorityTier} • Strategy: {src.discoveryStrategy}{" "}
+                    • Reliability: {src.reliability} • Every{" "}
                     {src.monitoringFrequencyMinutes}m • Last checked:{" "}
                     {formatISTDateTime(src.lastCheckedAt)}
                     {src.nextRetryAt
                       ? ` • Next retry: ${formatISTDateTime(src.nextRetryAt)}`
                       : ""}
                   </p>
+                  {src.lastError && (
+                    <p className="text-xs text-rose-700">
+                      Last error: {src.lastError}
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-2">
                   <Badge variant={src.isActive ? "secondary" : "outline"}>
@@ -306,6 +341,37 @@ async function AgentDashboardContent() {
                     ext.status === "UPDATED") && (
                     <ExtractionReviewButtons extractionId={ext.id} />
                   )}
+                </div>
+              </div>
+            ))
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle>Detected Opportunity Updates &amp; Revisions</CardTitle>
+        </CardHeader>
+        <CardContent className="space-y-2 text-sm">
+          {recentChanges.length === 0 ? (
+            <p className="text-muted-foreground">
+              No change events detected yet.
+            </p>
+          ) : (
+            recentChanges.map((evt) => (
+              <div
+                key={evt.id}
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border p-3"
+              >
+                <div className="space-y-0.5">
+                  <p className="font-medium">{evt.opportunity.title}</p>
+                  <p className="text-xs text-muted-foreground">{evt.summary}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <Badge variant="outline">{evt.changeType}</Badge>
+                  <span className="text-xs text-muted-foreground">
+                    {formatISTDateTime(evt.detectedAt)}
+                  </span>
                 </div>
               </div>
             ))

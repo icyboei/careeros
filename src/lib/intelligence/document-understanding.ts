@@ -41,6 +41,7 @@ const ALLOWED_CONTENT_TYPES = [
   "text/xml",
   "application/rss+xml",
   "application/atom+xml",
+  "application/json",
   "text/plain",
 ];
 
@@ -189,16 +190,32 @@ export async function fetchOfficialDocument(
     let response: Response | null = null;
 
     for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      response = await fetch(currentUrl, {
-        signal: controller.signal,
-        redirect: "manual",
-        headers: {
-          "User-Agent":
-            "CareerOS-Intelligence-Bot/1.0 (official-source-monitor)",
-          Accept:
-            "application/pdf,application/rss+xml,application/atom+xml,application/xml,text/xml,text/html;q=0.9,*/*;q=0.8",
-        },
-      });
+      try {
+        response = await fetch(currentUrl, {
+          signal: controller.signal,
+          redirect: "manual",
+          headers: {
+            "User-Agent":
+              "CareerOS-Intelligence-Bot/1.0 (official-source-monitor)",
+            Accept:
+              "application/pdf,application/rss+xml,application/atom+xml,application/xml,text/xml,text/html;q=0.9,*/*;q=0.8",
+          },
+        });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        const cause =
+          err instanceof Error && "cause" in err && err.cause
+            ? (err.cause as { code?: string; message?: string })
+            : null;
+        const causeDetail = cause
+          ? [cause.code, cause.message].filter(Boolean).join(": ")
+          : "";
+        throw new Error(
+          causeDetail
+            ? `${message} (${causeDetail}) fetching ${currentUrl}`
+            : `${message} fetching ${currentUrl}`,
+        );
+      }
 
       if (
         response.status >= 300 &&
@@ -393,8 +410,13 @@ export function parseHtmlContent(
     }
   });
 
-  $("script, style, noscript").remove();
-  const text = $("body").text().replace(/\s+/g, " ").trim();
+  $("script, style, noscript, svg").remove();
+  const mainText = $("main, article, [role='main']")
+    .text()
+    .replace(/\s+/g, " ")
+    .trim();
+  const bodyText = $("body").text().replace(/\s+/g, " ").trim();
+  const text = mainText.length >= 200 ? mainText : bodyText;
 
   return {
     kind: "HTML",
@@ -402,6 +424,62 @@ export function parseHtmlContent(
     pages: [text],
     discoveredLinks,
     paginationLinks,
+    needsOcr: false,
+  };
+}
+
+export function parseJsonFeedContent(
+  rawJson: string,
+  baseUrl: string,
+): ParsedDocumentContent {
+  const discoveredLinks: Array<{ url: string; label: string }> = [];
+  let text = "";
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    const items = Array.isArray(parsed)
+      ? parsed
+      : parsed && typeof parsed === "object"
+        ? ((parsed as Record<string, unknown>).items ??
+          (parsed as Record<string, unknown>).results ??
+          (parsed as Record<string, unknown>).data ??
+          (parsed as Record<string, unknown>).opportunities ??
+          [])
+        : [];
+    if (Array.isArray(items)) {
+      for (const item of items.slice(0, 50)) {
+        if (!item || typeof item !== "object") continue;
+        const rec = item as Record<string, unknown>;
+        const urlVal = rec.url ?? rec.link ?? rec.officialUrl ?? rec.href;
+        const labelVal = rec.title ?? rec.name ?? rec.label ?? "";
+        if (typeof urlVal === "string" && urlVal.trim()) {
+          try {
+            const resolved = new URL(urlVal.trim(), baseUrl).toString();
+            if (
+              resolved.startsWith("http://") ||
+              resolved.startsWith("https://")
+            ) {
+              discoveredLinks.push({
+                url: resolved,
+                label: typeof labelVal === "string" ? labelVal.trim() : "",
+              });
+            }
+          } catch {
+            // ignore invalid feed entry URL
+          }
+        }
+      }
+    }
+    text = rawJson.slice(0, 8000);
+  } catch {
+    text = rawJson.slice(0, 4000);
+  }
+
+  return {
+    kind: discoveredLinks.length > 0 ? "RSS" : "TEXT",
+    text,
+    pages: [text],
+    discoveredLinks,
+    paginationLinks: [],
     needsOcr: false,
   };
 }
@@ -415,6 +493,9 @@ export async function parseRetrievedDocument(
     doc.finalUrl.toLowerCase().endsWith(".pdf")
   ) {
     return parsePdfBuffer(doc.buffer, ocrProvider);
+  }
+  if (doc.contentType.includes("json")) {
+    return parseJsonFeedContent(doc.buffer.toString("utf8"), doc.finalUrl);
   }
   if (
     doc.contentType.includes("xml") ||

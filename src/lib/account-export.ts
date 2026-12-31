@@ -24,6 +24,12 @@ export interface ExportableProfile {
   reservationCategory: string | null;
   gender: string | null;
   disabilityStatus: boolean | null;
+  nationality?: string | null;
+  workExperienceMonths?: number | null;
+  skills?: string[];
+  preferredCountries?: string[];
+  preferredSectors?: string[];
+  careerInterests?: string[];
   updatedAt: Date;
 }
 
@@ -48,6 +54,8 @@ export interface ExportableEvaluation {
 export interface ExportableSavedOpportunity {
   id: string;
   opportunityId: string;
+  progressStatus?: string;
+  personalNotes?: string | null;
   savedAt: Date;
 }
 
@@ -95,6 +103,12 @@ export function buildPortableUserExport(
           disabilityStatus: hasOptionalConsent
             ? profile.disabilityStatus
             : null,
+          nationality: profile.nationality ?? null,
+          workExperienceMonths: profile.workExperienceMonths ?? null,
+          skills: profile.skills ?? [],
+          preferredCountries: profile.preferredCountries ?? [],
+          preferredSectors: profile.preferredSectors ?? [],
+          careerInterests: profile.careerInterests ?? [],
           updatedAtUtc: profile.updatedAt.toISOString(),
         }
       : null,
@@ -121,6 +135,8 @@ export function buildPortableUserExport(
     savedOpportunities: savedOpportunities.map((s) => ({
       id: s.id,
       opportunityId: s.opportunityId,
+      progressStatus: s.progressStatus ?? "SAVED",
+      personalNotes: s.personalNotes ?? null,
       savedAtUtc: s.savedAt.toISOString(),
     })),
   };

@@ -8,6 +8,8 @@ function productionTestDataFilter() {
 export interface PublishedOpportunitiesFilter {
   q?: string;
   category?: string;
+  country?: string;
+  qualification?: string;
   window?: "all" | "open" | "upcoming" | "closed" | "expired";
   sort?: "recent" | "deadline" | "updated";
   savedOnly?: boolean;
@@ -37,6 +39,24 @@ export function buildPublishedOpportunitiesWhere(
 
   if (category && category !== "all") {
     where.category = { slug: category };
+  }
+
+  const country = filter.country?.trim().toUpperCase();
+  if (country && country !== "ALL" && country.length === 2) {
+    where.countryCode = country;
+  }
+
+  const qualification = filter.qualification?.trim();
+  if (qualification && qualification !== "all") {
+    where.AND = [
+      ...(Array.isArray(where.AND) ? where.AND : []),
+      {
+        OR: [
+          { description: { contains: qualification, mode: "insensitive" } },
+          { title: { contains: qualification, mode: "insensitive" } },
+        ],
+      },
+    ];
   }
 
   if (filter.window === "open") {
@@ -136,6 +156,19 @@ export async function getPublishedOpportunityById(id: string) {
       },
       verifiedByAdmin: {
         select: { name: true },
+      },
+      documentExtractions: {
+        orderBy: { createdAt: "desc" },
+        take: 1,
+        select: {
+          status: true,
+          confidenceScore: true,
+          extractedPayload: true,
+        },
+      },
+      changeEvents: {
+        orderBy: { detectedAt: "desc" },
+        take: 10,
       },
     },
   });

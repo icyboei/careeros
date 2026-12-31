@@ -61,6 +61,154 @@ export function detectEligibilityChanges(
   );
 }
 
+/**
+ * Merges a newly extracted payload with a previously verified payload without
+ * overwriting populated verified fields with null/empty or lower-confidence values.
+ */
+export function mergeVerifiedPayload(
+  prev: ExtractedOpportunityPayload | null,
+  next: ExtractedOpportunityPayload,
+  prevConfidence: number,
+  nextConfidence: number,
+): ExtractedOpportunityPayload {
+  if (!prev) return next;
+  const preferNext = nextConfidence >= prevConfidence;
+  const mergedProvenances = {
+    ...prev.fieldProvenances,
+    ...(preferNext ? next.fieldProvenances : {}),
+  };
+
+  function pick<K extends keyof ExtractedOpportunityPayload>(
+    key: K,
+  ): ExtractedOpportunityPayload[K] {
+    const nextVal = next[key];
+    const prevVal = prev![key];
+    if (preferNext) {
+      return (nextVal !== null && nextVal !== undefined && nextVal !== ""
+        ? nextVal
+        : prevVal) as ExtractedOpportunityPayload[K];
+    }
+    return (prevVal !== null && prevVal !== undefined && prevVal !== ""
+      ? prevVal
+      : nextVal) as ExtractedOpportunityPayload[K];
+  }
+
+  return {
+    ...prev,
+    ...next,
+    title: pick("title"),
+    organisation: pick("organisation"),
+    description: pick("description"),
+    applicationOpenDate: pick("applicationOpenDate"),
+    applicationCloseDate: pick("applicationCloseDate"),
+    applicationCloseTimeIST: pick("applicationCloseTimeIST"),
+    fee: pick("fee"),
+    vacancies: pick("vacancies"),
+    educationalQualifications: pick("educationalQualifications"),
+    ageLimits: pick("ageLimits"),
+    ageRelaxation: pick("ageRelaxation"),
+    nationalityRequirements: pick("nationalityRequirements"),
+    experienceRequirements: pick("experienceRequirements"),
+    selectionProcedure: pick("selectionProcedure"),
+    requiredDocuments: pick("requiredDocuments"),
+    examinationDates: pick("examinationDates"),
+    fieldProvenances: mergedProvenances,
+  };
+}
+
+function classifyChangeEvents(
+  prev: ExtractedOpportunityPayload | null,
+  next: ExtractedOpportunityPayload,
+  eligibilityChanged: boolean,
+): Array<{
+  changeType:
+    | "NEW_DISCOVERY"
+    | "REVISION"
+    | "DEADLINE_UPDATE"
+    | "ELIGIBILITY_CHANGE"
+    | "CORRECTION_NOTICE"
+    | "ADMIT_CARD_UPDATE"
+    | "EXAM_SCHEDULE_UPDATE"
+    | "RESULT_ANNOUNCEMENT"
+    | "FEE_UPDATE"
+    | "WITHDRAWAL";
+  summary: string;
+}> {
+  if (!prev) {
+    return [
+      {
+        changeType: "NEW_DISCOVERY",
+        summary: `Discovered ${next.title ?? "opportunity"}.`,
+      },
+    ];
+  }
+  const events: ReturnType<typeof classifyChangeEvents> = [];
+  if (next.noticeKind === "WITHDRAWAL") {
+    events.push({
+      changeType: "WITHDRAWAL",
+      summary: "Official withdrawal or cancellation notice detected.",
+    });
+  }
+  if (next.noticeKind === "CORRECTION") {
+    events.push({
+      changeType: "CORRECTION_NOTICE",
+      summary:
+        next.correctionOrRevisionNotes ??
+        "Correction / corrigendum notice detected.",
+    });
+  }
+  if (
+    next.applicationCloseDate &&
+    next.applicationCloseDate !== prev.applicationCloseDate
+  ) {
+    events.push({
+      changeType: "DEADLINE_UPDATE",
+      summary: `Deadline changed from ${prev.applicationCloseDate ?? "Not stated"} to ${next.applicationCloseDate}.`,
+    });
+  }
+  if (eligibilityChanged) {
+    events.push({
+      changeType: "ELIGIBILITY_CHANGE",
+      summary:
+        "Eligibility requirements changed in revised notice; flagged for review.",
+    });
+  }
+  if (next.admitCardDate && next.admitCardDate !== prev.admitCardDate) {
+    events.push({
+      changeType: "ADMIT_CARD_UPDATE",
+      summary: `Admit card date updated to ${next.admitCardDate}.`,
+    });
+  }
+  if (
+    next.examinationDates &&
+    next.examinationDates !== prev.examinationDates
+  ) {
+    events.push({
+      changeType: "EXAM_SCHEDULE_UPDATE",
+      summary: `Examination schedule updated: ${next.examinationDates.slice(0, 120)}.`,
+    });
+  }
+  if (next.resultDate && next.resultDate !== prev.resultDate) {
+    events.push({
+      changeType: "RESULT_ANNOUNCEMENT",
+      summary: `Result date/announcement detected: ${next.resultDate}.`,
+    });
+  }
+  if (next.fee && next.fee !== prev.fee) {
+    events.push({
+      changeType: "FEE_UPDATE",
+      summary: `Fee updated from ${prev.fee ?? "Not stated"} to ${next.fee}.`,
+    });
+  }
+  if (events.length === 0) {
+    events.push({
+      changeType: "REVISION",
+      summary: "Updated official document version retrieved.",
+    });
+  }
+  return events;
+}
+
 function buildDeadlineDate(
   dateStr: string | null,
   timeIST: string | null,
@@ -83,10 +231,34 @@ function buildOpenDate(dateStr: string | null): Date | null {
   }
 }
 
+const NON_OPPORTUNITY_NOISE_RE =
+  /\b(faq|faqs|kyc|user.?manual|grievance|nodal.?officer|npci|aadhaar|how.?to.?(apply|register)|spoc|contact.?us|privacy|policy|policies|terms|tender|sitemap|login|about.?us|help.?desk|accessibility)\b/i;
+
+const OPPORTUNITY_LINK_KEYWORD_RE =
+  /\b(exam|examination|recruit|recruitment|notice|notification|advert|advertisement|corrigendum|amendment|addendum|admit|schedule|result|scholarship|bursary|fellowship|competition|hackathon|challenge|research|admission|intern|internship|apprenticeship|job|career|guidelines|scheme|grant|programme|program|funding)\b/i;
+
+export function isNonOpportunityNoiseLink(url: string, label: string): boolean {
+  return NON_OPPORTUNITY_NOISE_RE.test(`${url} ${label}`);
+}
+
+export function isOpportunityRelevantLink(
+  kind: "PDF" | "HTML" | "RSS" | "SITEMAP" | "TEXT",
+  url: string,
+  label: string,
+): boolean {
+  if (isNonOpportunityNoiseLink(url, label)) {
+    return false;
+  }
+  if (kind === "RSS") {
+    return true;
+  }
+  return OPPORTUNITY_LINK_KEYWORD_RE.test(`${url} ${label}`);
+}
+
 export async function ingestDocumentUrlForSource(
   sourceRegistryId: string,
   documentUrl: string,
-  options: PipelineOptions & { agentRunId?: string },
+  options: PipelineOptions & { agentRunId?: string; isChildDocument?: boolean },
 ) {
   const source = await prisma.sourceRegistry.findUniqueOrThrow({
     where: { id: sourceRegistryId },
@@ -128,12 +300,11 @@ export async function ingestDocumentUrlForSource(
         try {
           const h = new URL(link.url).hostname.toLowerCase();
           const sameDomain = h === baseHost || h.endsWith(`.${baseHost}`);
-          const looksRelevant =
-            parsed.kind === "RSS" ||
-            link.url.toLowerCase().endsWith(".pdf") ||
-            /exam|recruit|notice|notification|advert|scholarship|fellowship|competition|admission|intern|job|career/i.test(
-              `${link.url} ${link.label}`,
-            );
+          const looksRelevant = isOpportunityRelevantLink(
+            parsed.kind,
+            link.url,
+            link.label,
+          );
           return sameDomain && looksRelevant;
         } catch {
           return false;
@@ -146,9 +317,23 @@ export async function ingestDocumentUrlForSource(
       label: "Next Page",
     }));
 
+    const finalPathname = new URL(retrieved.finalUrl).pathname;
+    const isPortalHomepage = finalPathname === "/" || finalPathname === "";
+    const isListingRoot =
+      !options.isChildDocument &&
+      (source.discoveryStrategy === "HTML_LISTING" ||
+        source.discoveryStrategy === "RSS_ATOM" ||
+        source.discoveryStrategy === "SITEMAP" ||
+        source.discoveryStrategy === "API_JSON" ||
+        ((source.sourceType === "OFFICIAL_WEBPAGE" ||
+          source.sourceType === "API_FEED") &&
+          source.discoveryStrategy !== "DIRECT_DOCUMENT")) &&
+      (relevantLinks.length > 0 || isPortalHomepage);
+
     if (
       parsed.kind === "RSS" ||
       parsed.kind === "SITEMAP" ||
+      isListingRoot ||
       (relevantLinks.length > 0 && parsed.text.length < 400)
     ) {
       return {
@@ -194,16 +379,33 @@ export async function ingestDocumentUrlForSource(
     let opportunityId = matchedOppId;
     let isRevision = false;
     let eligibilityChanged = false;
+    const isPrimaryOfficial = source.authorityTier === "OFFICIAL_PRIMARY";
     let shouldPublish =
-      Boolean(options.autoPublishVerified) && recommended === "VERIFIED";
+      Boolean(options.autoPublishVerified) &&
+      recommended === "VERIFIED" &&
+      isPrimaryOfficial;
+    let prevPayloadForEvents: ExtractedOpportunityPayload | null = null;
+    let effectivePayload: ExtractedOpportunityPayload = extracted;
+
+    // Resolve category dynamically when classification yields a known active category
+    let resolvedCategoryId = source.categoryId;
+    if (extracted.categorySlug && extracted.categorySlug !== source.category.slug) {
+      const classifiedCat = await tx.category.findFirst({
+        where: { slug: extracted.categorySlug, isActive: true },
+        select: { id: true },
+      });
+      if (classifiedCat) {
+        resolvedCategoryId = classifiedCat.id;
+      }
+    }
 
     if (!opportunityId && extracted.title) {
       const opp = await tx.opportunity.create({
         data: {
           title: extracted.title,
           organisation: extracted.organisation ?? source.organisation,
-          countryCode: source.countryCode,
-          categoryId: source.categoryId,
+          countryCode: extracted.countryCode ?? source.countryCode,
+          categoryId: resolvedCategoryId,
           description:
             extracted.description ??
             `Discovered from official source: ${source.name}`,
@@ -228,6 +430,7 @@ export async function ingestDocumentUrlForSource(
         details: {
           discoveredByAgent: true,
           sourceRegistryId: source.id,
+          authorityTier: source.authorityTier,
           confidenceScore: newConfidence,
         },
       });
@@ -240,9 +443,17 @@ export async function ingestDocumentUrlForSource(
       const prevPayload = previousExtraction
         ? (previousExtraction.extractedPayload as ExtractedOpportunityPayload)
         : null;
+      prevPayloadForEvents = prevPayload;
       const prevConfidence = previousExtraction
         ? Number(previousExtraction.confidenceScore)
         : 0;
+
+      effectivePayload = mergeVerifiedPayload(
+        prevPayload,
+        extracted,
+        prevConfidence,
+        newConfidence,
+      );
 
       eligibilityChanged = detectEligibilityChanges(prevPayload, extracted);
       if (eligibilityChanged) {
@@ -259,11 +470,12 @@ export async function ingestDocumentUrlForSource(
           await tx.opportunity.update({
             where: { id: opportunityId },
             data: {
-              description: extracted.description ?? existingOpp.description,
+              description:
+                effectivePayload.description ?? existingOpp.description,
               applicationOpenDate: openDate ?? existingOpp.applicationOpenDate,
               applicationDeadline:
                 closeDate ?? existingOpp.applicationDeadline,
-              fee: extracted.fee ?? existingOpp.fee,
+              fee: effectivePayload.fee ?? existingOpp.fee,
               lastVerifiedAt: new Date(),
               verifiedByAdminId: options.adminUserId,
               status: "PUBLISHED",
@@ -385,15 +597,39 @@ export async function ingestDocumentUrlForSource(
         agentRunId: options.agentRunId ?? null,
         aiProvider: aiProvider.providerId,
         aiModel: aiProvider.modelId,
-        extractedPayload: JSON.parse(JSON.stringify(extracted)),
+        extractedPayload: JSON.parse(JSON.stringify(effectivePayload)),
         confidenceScore: newConfidence.toFixed(3),
         verificationStages: JSON.parse(JSON.stringify(verification)),
         status: extractionStatus,
         reviewNotes: eligibilityChanged
           ? "Eligibility criteria changed in revised notification; admin review required."
-          : null,
+          : !isPrimaryOfficial
+            ? "Discovered via secondary source; official primary verification required before publishing."
+            : null,
       },
     });
+
+    const changeEvents = classifyChangeEvents(
+      prevPayloadForEvents,
+      extracted,
+      eligibilityChanged,
+    );
+    for (const evt of changeEvents) {
+      await tx.opportunityChangeEvent.create({
+        data: {
+          opportunityId,
+          sourceDocumentVersionId: docVersion.id,
+          changeType: evt.changeType,
+          summary: evt.summary,
+          details: {
+            sourceRegistryId: source.id,
+            noticeKind: extracted.noticeKind ?? "NOTIFICATION",
+            contentHash: retrieved.contentHash,
+            confidenceScore: newConfidence,
+          },
+        },
+      });
+    }
 
     return {
       status: "CREATED" as const,
@@ -406,7 +642,7 @@ export async function ingestDocumentUrlForSource(
       discoveredLinks:
         parsed.kind === "HTML"
           ? parsed.discoveredLinks
-              .filter((l) => l.url.toLowerCase().endsWith(".pdf"))
+              .filter((l) => isOpportunityRelevantLink("HTML", l.url, l.label))
               .slice(0, 5)
           : ([] as Array<{ url: string; label: string }>),
     };
@@ -505,9 +741,12 @@ export async function runDiscoveryPipeline(
           },
         );
 
+        let sourceDocsCreated = 0;
+
         if (outcome.status === "CREATED") {
           documentsRetrieved += 1;
           extractionsCreated += 1;
+          sourceDocsCreated += 1;
           if (outcome.published) {
             opportunitiesPublished += 1;
           }
@@ -521,11 +760,13 @@ export async function runDiscoveryPipeline(
               {
                 ...options,
                 agentRunId: run.id,
+                isChildDocument: true,
               },
             );
             if (child.status === "CREATED") {
               documentsRetrieved += 1;
               extractionsCreated += 1;
+              sourceDocsCreated += 1;
               if (child.published) {
                 opportunitiesPublished += 1;
               }
@@ -540,9 +781,9 @@ export async function runDiscoveryPipeline(
             data: {
               sourceRegistryId: source.id,
               agentRunId: run.id,
-              status: outcome.status === "NO_CHANGE" ? "NO_CHANGE" : "SUCCESS",
+              status: sourceDocsCreated > 0 ? "SUCCESS" : "NO_CHANGE",
               httpStatus: 200,
-              discoveredUrlsCount: outcome.status === "CREATED" ? 1 : 0,
+              discoveredUrlsCount: sourceDocsCreated,
             },
           }),
           prisma.sourceRegistry.update({
@@ -551,7 +792,8 @@ export async function runDiscoveryPipeline(
               lastCheckedAt: now,
               lastSuccessAt: now,
               lastDiscoveredAt:
-                outcome.status === "CREATED" ? now : source.lastDiscoveredAt,
+                sourceDocsCreated > 0 ? now : source.lastDiscoveredAt,
+              lastError: null,
               consecutiveFailures: 0,
               nextRetryAt: null,
               reliability: "HIGH",
@@ -566,20 +808,22 @@ export async function runDiscoveryPipeline(
           now.getTime() + backoffMinutes * 60 * 1000,
         );
 
+        const errMessage =
+          err instanceof Error ? err.message : "Unknown source error";
         await prisma.$transaction([
           prisma.sourceCheckLog.create({
             data: {
               sourceRegistryId: source.id,
               agentRunId: run.id,
               status: "FAILED",
-              errorMessage:
-                err instanceof Error ? err.message : "Unknown source error",
+              errorMessage: errMessage,
             },
           }),
           prisma.sourceRegistry.update({
             where: { id: source.id },
             data: {
               lastCheckedAt: now,
+              lastError: errMessage.slice(0, 500),
               consecutiveFailures: failures,
               nextRetryAt,
               reliability: failures >= 3 ? "LOW" : source.reliability,

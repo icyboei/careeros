@@ -2,6 +2,27 @@ import "dotenv/config";
 import { runDiscoveryPipeline } from "../src/lib/intelligence/orchestrator";
 import { prisma } from "../src/lib/prisma";
 
+const ADDITIONAL_CATEGORIES = [
+  {
+    slug: "research",
+    name: "Research Opportunities & Labs",
+    description: "Research programmes, JRF/SRF positions, and academic labs.",
+    defaultAdapterId: "scholarship",
+  },
+  {
+    slug: "international-exams",
+    name: "International Examinations",
+    description: "Global admission, language, and professional examinations.",
+    defaultAdapterId: "universal-core",
+  },
+  {
+    slug: "teaching-defence-police",
+    name: "Teaching, Defence & Police Recruitment",
+    description: "Public teaching eligibility tests, defence, and police recruitment.",
+    defaultAdapterId: "gov-exam-in",
+  },
+];
+
 const OFFICIAL_PORTAL_SEEDS = [
   {
     name: "UPSC Active Examinations",
@@ -10,6 +31,8 @@ const OFFICIAL_PORTAL_SEEDS = [
     countryCode: "IN",
     categorySlug: "government-exams",
     sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
   },
   {
     name: "SSC CGL 2026 Official Notice",
@@ -19,6 +42,8 @@ const OFFICIAL_PORTAL_SEEDS = [
     countryCode: "IN",
     categorySlug: "government-exams",
     sourceType: "OFFICIAL_PDF_NOTICE" as const,
+    discoveryStrategy: "DIRECT_DOCUMENT" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
   },
   {
     name: "NTA Notice Board",
@@ -27,6 +52,8 @@ const OFFICIAL_PORTAL_SEEDS = [
     countryCode: "IN",
     categorySlug: "university-admissions",
     sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
   },
   {
     name: "IBPS Official Portal",
@@ -35,6 +62,8 @@ const OFFICIAL_PORTAL_SEEDS = [
     countryCode: "IN",
     categorySlug: "government-exams",
     sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
   },
   {
     name: "National Scholarship Portal",
@@ -43,6 +72,8 @@ const OFFICIAL_PORTAL_SEEDS = [
     countryCode: "IN",
     categorySlug: "scholarships",
     sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
   },
   {
     name: "DST INSPIRE Programme",
@@ -51,6 +82,8 @@ const OFFICIAL_PORTAL_SEEDS = [
     countryCode: "IN",
     categorySlug: "fellowships",
     sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
   },
   {
     name: "Smart India Hackathon",
@@ -59,6 +92,8 @@ const OFFICIAL_PORTAL_SEEDS = [
     countryCode: "IN",
     categorySlug: "entrepreneurship",
     sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
   },
   {
     name: "MyGov Innovate India Competitions",
@@ -67,6 +102,59 @@ const OFFICIAL_PORTAL_SEEDS = [
     countryCode: "IN",
     categorySlug: "entrepreneurship",
     sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
+  },
+  {
+    name: "AICTE National Internship Portal",
+    officialUrl: "https://internship.aicte-india.org",
+    organisation: "All India Council for Technical Education (AICTE)",
+    countryCode: "IN",
+    categorySlug: "internships",
+    sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
+  },
+  {
+    name: "DAAD Scholarships Database (Germany)",
+    officialUrl: "https://www.daad.de/en/studying-in-germany/scholarships/",
+    organisation: "German Academic Exchange Service (DAAD)",
+    countryCode: "DE",
+    categorySlug: "scholarships",
+    sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
+  },
+  {
+    name: "Chevening Scholarships (UK)",
+    officialUrl: "https://www.chevening.org/scholarships/",
+    organisation: "UK Foreign, Commonwealth & Development Office",
+    countryCode: "GB",
+    categorySlug: "scholarships",
+    sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
+  },
+  {
+    name: "Fulbright Foreign Student Program (US)",
+    officialUrl: "https://foreign.fulbrightonline.org/",
+    organisation: "Fulbright Program (U.S. Department of State)",
+    countryCode: "US",
+    categorySlug: "fellowships",
+    sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
+  },
+  {
+    name: "Erasmus Mundus Joint Masters Catalogue (EU)",
+    officialUrl:
+      "https://www.eacea.ec.europa.eu/scholarships/erasmus-mundus-catalogue_en",
+    organisation: "European Education and Culture Executive Agency (EACEA)",
+    countryCode: "EU",
+    categorySlug: "scholarships",
+    sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
   },
 ];
 
@@ -77,6 +165,14 @@ async function main() {
   });
   if (!admin) {
     throw new Error("No ADMIN user found. Run `npm run seed:admin` first.");
+  }
+
+  for (const cat of ADDITIONAL_CATEGORIES) {
+    await prisma.category.upsert({
+      where: { slug: cat.slug },
+      create: cat,
+      update: {},
+    });
   }
 
   const categories = await prisma.category.findMany();
@@ -95,24 +191,28 @@ async function main() {
         countryCode: item.countryCode,
         categoryId,
         sourceType: item.sourceType,
+        discoveryStrategy: item.discoveryStrategy,
+        authorityTier: item.authorityTier,
         monitoringFrequencyMinutes: 1440,
         isActive: true,
       },
       update: {
+        discoveryStrategy: item.discoveryStrategy,
+        authorityTier: item.authorityTier,
         isActive: true,
-        nextRetryAt: null,
       },
     });
   }
 
   console.log(
-    `Registered ${OFFICIAL_PORTAL_SEEDS.length} official portals. Running discovery pipeline...`,
+    `Registered ${OFFICIAL_PORTAL_SEEDS.length} official portals (India + Global). Running discovery pipeline...`,
   );
 
   const run = await runDiscoveryPipeline({
     adminUserId: admin.id,
     triggerType: "MANUAL",
-    autoPublishVerified: false, // Keep newly discovered portal pages in NEEDS_REVIEW / VERIFIED unless admin approves
+    autoPublishVerified: false,
+    forceCheck: false,
   });
 
   console.log("Discovery run status:", run.status);

@@ -8,6 +8,7 @@ import { hasActiveConsent } from "@/lib/privacy";
 import { prisma } from "@/lib/prisma";
 import {
   applyOptionalEligibilityConsent,
+  parseCsvList,
   profileInputSchema,
 } from "@/lib/profile";
 
@@ -140,6 +141,8 @@ export async function saveProfileAction(
     };
   }
 
+  const rawExp = formData.get("workExperienceMonths")?.toString().trim() ?? "";
+
   const parsed = profileInputSchema.safeParse({
     name: formData.get("name")?.toString() ?? "",
     dateOfBirth: formData.get("dateOfBirth")?.toString() ?? "",
@@ -154,6 +157,16 @@ export async function saveProfileAction(
     reservationCategory: rawReservation,
     gender: rawGender,
     disabilityStatus,
+    nationality: formData.get("nationality")?.toString() ?? null,
+    workExperienceMonths: rawExp === "" ? null : Number(rawExp),
+    skills: parseCsvList(formData.get("skills")?.toString()),
+    preferredCountries: parseCsvList(
+      formData.get("preferredCountries")?.toString(),
+    ).map((c) => c.toUpperCase()),
+    preferredSectors: parseCsvList(
+      formData.get("preferredSectors")?.toString(),
+    ),
+    careerInterests: parseCsvList(formData.get("careerInterests")?.toString()),
   });
 
   if (!parsed.success) {
@@ -200,6 +213,12 @@ export async function saveProfileAction(
         marksType: parsed.data.marksType,
         marksValue: marksDecimalString,
         stateOfDomicile: parsed.data.stateOfDomicile,
+        nationality: parsed.data.nationality,
+        workExperienceMonths: parsed.data.workExperienceMonths,
+        skills: parsed.data.skills,
+        preferredCountries: parsed.data.preferredCountries,
+        preferredSectors: parsed.data.preferredSectors,
+        careerInterests: parsed.data.careerInterests,
         ...optionalFields,
       },
       update: {
@@ -211,6 +230,12 @@ export async function saveProfileAction(
         marksType: parsed.data.marksType,
         marksValue: marksDecimalString,
         stateOfDomicile: parsed.data.stateOfDomicile,
+        nationality: parsed.data.nationality,
+        workExperienceMonths: parsed.data.workExperienceMonths,
+        skills: parsed.data.skills,
+        preferredCountries: parsed.data.preferredCountries,
+        preferredSectors: parsed.data.preferredSectors,
+        careerInterests: parsed.data.careerInterests,
         ...optionalFields,
       },
     });

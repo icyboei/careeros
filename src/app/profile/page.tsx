@@ -1,5 +1,5 @@
 import { Suspense } from "react";
-import Link from "next/link";
+import { AppShell } from "@/components/layout/app-shell";
 import {
   ConsentForm,
   type ConsentSummaryItem,
@@ -168,6 +168,16 @@ async function ProfileContent() {
                   : profile?.disabilityStatus === false
                     ? "no"
                     : "",
+              nationality: profile?.nationality ?? "",
+              workExperienceMonths:
+                profile?.workExperienceMonths !== null &&
+                profile?.workExperienceMonths !== undefined
+                  ? String(profile.workExperienceMonths)
+                  : "",
+              skills: (profile?.skills ?? []).join(", "),
+              preferredCountries: (profile?.preferredCountries ?? []).join(", "),
+              preferredSectors: (profile?.preferredSectors ?? []).join(", "),
+              careerInterests: (profile?.careerInterests ?? []).join(", "),
             }}
           />
         </CardContent>
@@ -213,29 +223,24 @@ async function ProfileContent() {
 
 export default function ProfilePage() {
   return (
-    <main className="mx-auto w-full max-w-4xl flex-1 px-6 py-10">
-      <div className="mb-6 flex flex-wrap items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">
-            My Profile &amp; Privacy
-          </h1>
-          <p className="text-sm text-muted-foreground">
-            Manage your education profile, consent preferences, data export, and
-            account deletion.
-          </p>
-        </div>
-        <Link href="/">
-          <Button variant="outline">Back to {APP_CONFIG.name}</Button>
-        </Link>
+    <AppShell activeNav="profile">
+      <div className="mb-6 space-y-1">
+        <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+          My Profile &amp; Privacy
+        </h1>
+        <p className="text-sm text-slate-600">
+          Manage your education profile, global career preferences, consent,
+          data export, and account deletion.
+        </p>
       </div>
 
       <Suspense
         fallback={
-          <p className="text-sm text-muted-foreground">Loading profile...</p>
+          <p className="text-sm text-slate-500">Loading profile...</p>
         }
       >
         <ProfileContent />
       </Suspense>
-    </main>
+    </AppShell>
   );
 }

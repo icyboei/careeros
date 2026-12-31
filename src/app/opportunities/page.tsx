@@ -2,6 +2,8 @@ import { Suspense } from "react";
 import Link from "next/link";
 import { connection } from "next/server";
 import { TriggerSyncButton } from "@/components/admin/agent-dashboard-controls";
+import { MagnifierDoodle } from "@/components/brand/doodles";
+import { AppShell } from "@/components/layout/app-shell";
 import { SaveOpportunityButton } from "@/components/opportunities/save-opportunity-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -37,6 +39,8 @@ import {
 type SearchParams = {
   q?: string;
   category?: string;
+  country?: string;
+  qualification?: string;
   window?: string;
   sort?: string;
   saved?: string;
@@ -241,6 +245,8 @@ async function OpportunitiesContent({
   const view = sp.view === "deadlines" ? "deadlines" : "list";
   const q = sp.q?.trim() ?? "";
   const category = sp.category?.trim() || "all";
+  const country = sp.country?.trim().toUpperCase() || "ALL";
+  const qualification = sp.qualification?.trim() || "all";
   const windowFilter =
     sp.window === "open" ||
     sp.window === "upcoming" ||
@@ -258,6 +264,8 @@ async function OpportunitiesContent({
     getPublishedOpportunities({
       q,
       category,
+      country,
+      qualification,
       window: windowFilter,
       sort,
       savedOnly,
@@ -486,8 +494,38 @@ async function OpportunitiesContent({
                 <option value="updated">Last Modified</option>
               </select>
             </div>
-            {session && (
-              <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-9">
+            <div className="sm:col-span-3">
+              <select
+                name="country"
+                defaultValue={country}
+                aria-label="Filter by country"
+                className="flex h-9 w-full rounded-md border border-input bg-white px-3 py-1 text-sm"
+              >
+                <option value="ALL">All countries</option>
+                <option value="IN">India (IN)</option>
+                <option value="US">United States (US)</option>
+                <option value="GB">United Kingdom (GB)</option>
+                <option value="DE">Germany (DE)</option>
+                <option value="EU">European Union (EU)</option>
+              </select>
+            </div>
+            <div className="sm:col-span-3">
+              <select
+                name="qualification"
+                defaultValue={qualification}
+                aria-label="Filter by qualification"
+                className="flex h-9 w-full rounded-md border border-input bg-white px-3 py-1 text-sm"
+              >
+                <option value="all">All qualifications</option>
+                <option value="Bachelor">Bachelor / Graduate</option>
+                <option value="B.Tech">B.Tech / Engineering</option>
+                <option value="Master">Master / Postgraduate</option>
+                <option value="PhD">PhD / Research</option>
+                <option value="Diploma">Diploma</option>
+              </select>
+            </div>
+            {session ? (
+              <label className="flex items-center gap-2 text-sm text-slate-700 sm:col-span-3">
                 <input
                   type="checkbox"
                   name="saved"
@@ -495,20 +533,23 @@ async function OpportunitiesContent({
                   defaultChecked={savedOnly}
                   className="h-4 w-4 rounded border-input"
                 />
-                Saved opportunities only
+                Saved only
               </label>
+            ) : (
+              <div className="sm:col-span-3" />
             )}
-            <div className="flex items-center justify-end sm:col-span-3 sm:col-start-10">
-              <Button type="submit" size="sm" className="w-full">
+            <div className="flex items-center justify-end sm:col-span-3">
+              <Button type="submit" size="sm" className="w-full bg-teal-700 text-white hover:bg-teal-800">
                 Apply Filters
               </Button>
             </div>
           </form>
 
           {opportunities.length === 0 ? (
-            <Card className="border-slate-200 bg-white">
-              <CardContent className="py-12 text-center">
-                <p className="text-sm font-medium text-slate-800">
+            <Card className="border-stone-200 bg-white">
+              <CardContent className="flex flex-col items-center py-12 text-center">
+                <MagnifierDoodle className="h-14 w-14" />
+                <p className="mt-3 text-sm font-medium text-slate-800">
                   No published opportunities match your filters.
                 </p>
                 <p className="mt-1 text-xs text-slate-500">
@@ -643,42 +684,33 @@ export default function OpportunitiesPage({
   searchParams: Promise<SearchParams>;
 }) {
   return (
-    <div className="min-h-screen bg-slate-50/60 text-slate-900">
-      <main className="mx-auto w-full max-w-6xl px-6 py-10">
-        <header className="mb-8 flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-6">
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
-              Opportunity Intelligence
-            </h1>
-            <p className="mt-1 text-sm text-slate-600">
-              Verified opportunities discovered from official sources, evaluated
-              against your profile, and tracked in IST.
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <Link href="/profile">
-              <Button variant="outline" size="sm">
-                My Profile
-              </Button>
-            </Link>
-            <Link href="/">
-              <Button variant="outline" size="sm">
-                {APP_CONFIG.name} Home
-              </Button>
-            </Link>
-          </div>
-        </header>
+    <AppShell activeNav="explore">
+      <header className="mb-8 flex flex-wrap items-center justify-between gap-4 border-b border-stone-200 pb-6">
+        <div>
+          <h1 className="text-2xl font-semibold tracking-tight text-slate-900">
+            Explore Opportunities
+          </h1>
+          <p className="mt-1 text-sm text-slate-600">
+            Verified opportunities discovered from official sources, evaluated
+            against your profile, and tracked in IST.
+          </p>
+        </div>
+        <Link href="/assistant">
+          <Button variant="outline" size="sm">
+            Ask {APP_CONFIG.name} Assistant
+          </Button>
+        </Link>
+      </header>
 
-        <Suspense
-          fallback={
-            <p className="text-sm text-slate-500">
-              Loading opportunity intelligence...
-            </p>
-          }
-        >
-          <OpportunitiesContent searchParamsPromise={searchParams} />
-        </Suspense>
-      </main>
-    </div>
+      <Suspense
+        fallback={
+          <p className="text-sm text-slate-500">
+            Loading opportunity intelligence...
+          </p>
+        }
+      >
+        <OpportunitiesContent searchParamsPromise={searchParams} />
+      </Suspense>
+    </AppShell>
   );
 }

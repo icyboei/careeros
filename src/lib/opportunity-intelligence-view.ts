@@ -83,6 +83,34 @@ export function deriveAgentOperationalState(
   return "IDLE";
 }
 
+export function mapOutcomeToDisplayLabel(
+  result: Pick<
+    EligibilityEvaluationResult,
+    "overallOutcome" | "criterionOutcomes"
+  >,
+):
+  | "Eligible"
+  | "Not eligible"
+  | "Potentially eligible"
+  | "Insufficient information"
+  | "Eligibility requires manual confirmation" {
+  switch (result.overallOutcome) {
+    case "ELIGIBLE":
+      return "Eligible";
+    case "NOT_ELIGIBLE":
+      return "Not eligible";
+    case "CONDITIONAL": {
+      const hasMissing = result.criterionOutcomes.some(
+        (c) => c.status === "UNKNOWN" && c.missingPrompts.length > 0,
+      );
+      return hasMissing ? "Insufficient information" : "Potentially eligible";
+    }
+    case "UNVERIFIED":
+    default:
+      return "Eligibility requires manual confirmation";
+  }
+}
+
 export async function getIntelligenceOverviewData(now: Date = new Date()) {
   const sevenDaysAgo = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
   const sevenDaysAhead = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
@@ -94,6 +122,7 @@ export async function getIntelligenceOverviewData(now: Date = new Date()) {
     upcomingDeadlinesCount,
     recentRuns,
     recentChecks,
+    recentChangeEvents,
   ] = await Promise.all([
     prisma.sourceRegistry.count({ where: { isActive: true } }),
     prisma.sourceRegistry.count(),
@@ -131,6 +160,15 @@ export async function getIntelligenceOverviewData(now: Date = new Date()) {
       orderBy: { checkedAt: "desc" },
       take: 6,
     }),
+    prisma.opportunityChangeEvent.findMany({
+      include: {
+        opportunity: {
+          select: { id: true, title: true, status: true },
+        },
+      },
+      orderBy: { detectedAt: "desc" },
+      take: 8,
+    }),
   ]);
 
   const latestRun = recentRuns[0] ?? null;
@@ -153,6 +191,7 @@ export async function getIntelligenceOverviewData(now: Date = new Date()) {
     lastSyncAt: latestRunAt,
     recentRuns,
     recentChecks,
+    recentChangeEvents,
   };
 }
 
@@ -288,7 +327,13 @@ export async function evaluatePublishedOpportunitiesForUser(
             }
           : null,
         optionalEligibilityConsentActive: optionalConsentActive,
-        sessionInputs: {},
+        sessionInputs: {
+          experienceMonths: profile?.workExperienceMonths ?? undefined,
+          skills:
+            profile?.skills && profile.skills.length > 0
+              ? profile.skills
+              : undefined,
+        },
         evaluationDate: now,
       },
       adapter,
