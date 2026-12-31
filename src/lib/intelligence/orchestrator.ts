@@ -65,10 +65,40 @@ export async function ingestDocumentUrlForSource(
       sourceDocumentId: existingVersion.sourceDocumentId,
       extractionId: null,
       opportunityId: null,
+      discoveredLinks: [] as Array<{ url: string; label: string }>,
     };
   }
 
   const parsed = await parseRetrievedDocument(retrieved, options.ocrProvider);
+  if (parsed.kind === "HTML" && parsed.discoveredLinks.length > 0) {
+    const baseHost = new URL(source.officialUrl).hostname.toLowerCase();
+    const relevantLinks = parsed.discoveredLinks
+      .filter((link) => {
+        try {
+          const h = new URL(link.url).hostname.toLowerCase();
+          const sameDomain = h === baseHost || h.endsWith(`.${baseHost}`);
+          const looksRelevant =
+            link.url.toLowerCase().endsWith(".pdf") ||
+            /exam|recruit|notice|notification|advert|scholarship|fellowship|competition|admission/i.test(
+              `${link.url} ${link.label}`,
+            );
+          return sameDomain && looksRelevant;
+        } catch {
+          return false;
+        }
+      })
+      .slice(0, 5);
+
+    if (relevantLinks.length > 0 && parsed.text.length < 400) {
+      return {
+        status: "NO_CHANGE" as const,
+        sourceDocumentId: null,
+        extractionId: null,
+        opportunityId: null,
+        discoveredLinks: relevantLinks,
+      };
+    }
+  }
   const aiProvider = resolveAiProvider();
   const extracted = await aiProvider.extractStructuredOpportunity({
     sourceUrl: retrieved.url,
@@ -209,6 +239,12 @@ export async function ingestDocumentUrlForSource(
       extractionId: extraction.id,
       opportunityId,
       published: shouldPublish,
+      discoveredLinks:
+        parsed.kind === "HTML"
+          ? parsed.discoveredLinks
+              .filter((l) => l.url.toLowerCase().endsWith(".pdf"))
+              .slice(0, 5)
+          : ([] as Array<{ url: string; label: string }>),
     };
   });
 
@@ -267,6 +303,24 @@ export async function runDiscoveryPipeline(
         extractionsCreated += 1;
         if (outcome.published) {
           opportunitiesPublished += 1;
+        }
+      }
+
+      for (const link of outcome.discoveredLinks ?? []) {
+        try {
+          const child = await ingestDocumentUrlForSource(source.id, link.url, {
+            ...options,
+            agentRunId: run.id,
+          });
+          if (child.status === "CREATED") {
+            documentsRetrieved += 1;
+            extractionsCreated += 1;
+            if (child.published) {
+              opportunitiesPublished += 1;
+            }
+          }
+        } catch {
+          // Individual linked document failure does not abort portal monitoring
         }
       }
 

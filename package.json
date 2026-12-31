@@ -12,6 +12,7 @@
     "seed:admin": "tsx prisma/seed-admin.ts",
     "seed:test": "tsx prisma/seed-test-opportunities.ts",
     "seed:pilot:ssc-cgl-2026": "tsx prisma/seed-ssc-cgl-2026-pilot.ts",
+    "intelligence:discover": "tsx prisma/seed-official-sources.ts",
     "privacy:purge-logs": "tsx prisma/purge-deletion-logs.ts",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",
