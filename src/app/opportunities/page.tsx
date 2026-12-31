@@ -1,5 +1,6 @@
 import { Suspense } from "react";
 import Link from "next/link";
+import { connection } from "next/server";
 import { SaveOpportunityButton } from "@/components/opportunities/save-opportunity-button";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -116,6 +117,7 @@ async function OpportunitiesContent({
 }: {
   searchParamsPromise: Promise<SearchParams>;
 }) {
+  await connection();
   const sp = await searchParamsPromise;
   const session = await getServerSession();
   const view = sp.view === "deadlines" ? "deadlines" : "list";

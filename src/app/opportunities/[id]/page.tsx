@@ -1,6 +1,7 @@
 import { Suspense } from "react";
 import Link from "next/link";
 import { notFound } from "next/navigation";
+import { connection } from "next/server";
 import { EligibilityChecker } from "@/components/opportunities/eligibility-checker";
 import { SaveOpportunityButton } from "@/components/opportunities/save-opportunity-button";
 import { Badge } from "@/components/ui/badge";
@@ -30,6 +31,7 @@ async function OpportunityDetailContent({
 }: {
   paramsPromise: Promise<{ id: string }>;
 }) {
+  await connection();
   const { id } = await paramsPromise;
   const [opportunity, session, activeRuleSets] = await Promise.all([
     getPublishedOpportunityById(id),
