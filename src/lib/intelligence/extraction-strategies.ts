@@ -8,7 +8,26 @@ export interface StrategyInput {
   sourceUrl: string;
   organisationHint: string;
   categorySlugHint: string;
+  titleHint?: string | null;
+  descriptionHint?: string | null;
+  docKind?: string;
   text: string;
+}
+
+const BOILERPLATE_TITLE_RE =
+  /^(loading page|skip to main content|home\s+about\s+us|page contents|visual identity|student program site|government of india\s+skip|this teaser video|information.*cyberangriff|informationen.*cyberangriff|©|how to get a grant|managing your grant|how to register for|institute kyc|dno\s*\/\s*sno\s*registration\s*faq|ministry\/department\/state grievance|process flow for.*aadhaar|find a programme|host a .*fellowship|open vacancies|untitled|index of|request rejected|access denied|403 forbidden|404 not found)/i;
+
+export function isBoilerplateOrNoiseTitle(
+  title: string | null | undefined,
+): boolean {
+  if (!title) return true;
+  const trimmed = title.replace(/\s+/g, " ").trim();
+  if (trimmed.length < 5) return true;
+  if (BOILERPLATE_TITLE_RE.test(trimmed)) return true;
+  if (/skip to main content|cookie policy|javascript is required|still working — this can take a moment|datenschutzvorfall|all rights reserved/i.test(trimmed)) {
+    return true;
+  }
+  return false;
 }
 
 export interface DeterministicExtractionStrategy {
@@ -235,14 +254,21 @@ function extractUniversalFields(input: StrategyInput) {
   ]);
   if (advNo) provenances.advertisementNumber = advNo;
 
-  const title = matchFirst(text, [
+  const hintedTitle =
+    input.titleHint && !isBoilerplateOrNoiseTitle(input.titleHint)
+      ? input.titleHint.replace(/\s+/g, " ").trim()
+      : null;
+
+  const regexTitle = matchFirst(text, [
     /(Combined Graduate Level Examination,\s*20\d{2})/i,
     /(Civil Services Examination,\s*20\d{2})/i,
     /(Common Recruitment Process[^\n]{5,90})/i,
-    /([A-Z][A-Za-z0-9\s,&\-()/]+(?:Examination|Recruitment|Scholarship|Fellowship|Internship|Apprenticeship|Hackathon|Challenge|Programme|Program|Grant|Admission)[A-Za-z0-9\s,&\-()/]*(?:20\d{2})?)/,
+    /([A-Z][A-Za-z0-9\s,&\-()/]{4,90}(?:Examination|Recruitment|Scholarship|Fellowship|Internship|Apprenticeship|Hackathon|Challenge|Programme|Program|Grant|Admission)[A-Za-z0-9\s,&\-()/]*(?:20\d{2})?)/,
     /NOTICE\s+([A-Z][A-Za-z0-9\s,&\-()]+20\d{2})/,
     /^([^\n]{10,120})/,
   ]);
+
+  const title = hintedTitle ?? regexTitle;
   if (title) provenances.title = title.slice(0, 120);
 
   const { openDate, closeDate, closeTimeRaw, admitCardDate, resultDate } =
@@ -345,6 +371,34 @@ function extractUniversalFields(input: StrategyInput) {
         ])
       : null;
 
+  const cleanLinesForDesc = text
+    .split("\n")
+    .map((l) => l.trim())
+    .filter(
+      (l) =>
+        l.length >= 25 &&
+        !/^(skip to|loading page|cookie|©|privacy policy|in this section|share on|follow us)/i.test(
+          l,
+        ),
+    );
+
+  const usedHintedDesc =
+    Boolean(input.descriptionHint) &&
+    input.descriptionHint!.trim().length >= 40 &&
+    !isBoilerplateOrNoiseTitle(input.descriptionHint);
+
+  const cleanDescription = usedHintedDesc
+    ? input.descriptionHint!.replace(/\s+/g, " ").trim().slice(0, 1200)
+    : cleanLinesForDesc.slice(0, 12).join("\n").trim().slice(0, 1200) ||
+      text.slice(0, 1200).trim() ||
+      null;
+
+  if (cleanDescription && cleanDescription.length >= 40 && !provenances.description) {
+    provenances.description = (
+      usedHintedDesc ? cleanDescription : (cleanLinesForDesc[0] ?? cleanDescription)
+    ).slice(0, 120);
+  }
+
   return ExtractedOpportunitySchema.parse({
     title: title ? title.slice(0, 160) : null,
     organisation: input.organisationHint || null,
@@ -354,7 +408,7 @@ function extractUniversalFields(input: StrategyInput) {
     noticeKind,
     examinationOrRecruitmentName: title ? title.slice(0, 160) : null,
     advertisementNumber: advNo,
-    description: text.slice(0, 1200).trim() || null,
+    description: cleanDescription,
     vacancies,
     eligibilityCriteriaSummary: eduQualification ?? experience,
     educationalQualifications: eduQualification,

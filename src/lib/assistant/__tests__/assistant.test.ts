@@ -1,12 +1,21 @@
 import { describe, expect, it } from "vitest";
 import {
   detectAssistantIntent,
+  detectMentionedCountryCodes,
   tokenizeQuery,
 } from "@/lib/assistant/retrieval";
-import { parseJsonFeedContent } from "@/lib/intelligence/document-understanding";
+import {
+  isExternalAiExplicitlyEnabled,
+  resolveAiProvider,
+} from "@/lib/intelligence/ai-provider";
+import {
+  parseHtmlContent,
+  parseJsonFeedContent,
+} from "@/lib/intelligence/document-understanding";
 import {
   classifyOpportunityCategory,
   detectNoticeKind,
+  isBoilerplateOrNoiseTitle,
   normalizeDateString,
 } from "@/lib/intelligence/extraction-strategies";
 import { mergeVerifiedPayload } from "@/lib/intelligence/orchestrator";
@@ -223,5 +232,49 @@ describe("universal opportunity intelligence & assistant", () => {
       "Public Policy",
     ]);
     expect(parseCsvList("")).toEqual([]);
+  });
+
+  it("extracts clean HTML title/description hints and blocks boilerplate titles", () => {
+    const parsed = parseHtmlContent(
+      `<html><head><title>Chevening SIDS Scholarship | Chevening</title><meta name="description" content="Fully funded master degree scholarships for Commonwealth Small Island Developing States." /></head><body><nav>Home About Contact Skip to main content</nav><main><h1>Chevening SIDS Scholarship</h1><p>Applicants must hold an undergraduate degree and return home after graduation.</p></main><footer>All rights reserved</footer></body></html>`,
+      "https://www.chevening.org/sids-chevening-scholarship/",
+    );
+    expect(parsed.titleHint).toBe("Chevening SIDS Scholarship");
+    expect(parsed.descriptionHint).toContain("Fully funded master degree");
+    expect(parsed.text).not.toContain("All rights reserved");
+
+    expect(isBoilerplateOrNoiseTitle("Loading page…Still working")).toBe(true);
+    expect(isBoilerplateOrNoiseTitle("Request Rejected")).toBe(true);
+    expect(isBoilerplateOrNoiseTitle("INSTITUTE KYC")).toBe(true);
+    expect(isBoilerplateOrNoiseTitle("Intra-Africa Academic Mobility Scheme")).toBe(false);
+    expect(isBoilerplateOrNoiseTitle("The Rhodes Scholarship")).toBe(false);
+  });
+
+  it("keeps external paid AI providers disabled unless AI_ENABLE_EXTERNAL=true", () => {
+    const prevProv = process.env.AI_PROVIDER;
+    const prevKey = process.env.AI_API_KEY;
+    const prevExt = process.env.AI_ENABLE_EXTERNAL;
+    try {
+      process.env.AI_PROVIDER = "openai-compatible";
+      process.env.AI_API_KEY = "sk-test-never-used";
+      delete process.env.AI_ENABLE_EXTERNAL;
+      expect(isExternalAiExplicitlyEnabled()).toBe(false);
+      expect(resolveAiProvider().isLlm).toBe(false);
+      expect(resolveAiProvider().providerId).toBe("local-deterministic");
+    } finally {
+      if (prevProv === undefined) delete process.env.AI_PROVIDER;
+      else process.env.AI_PROVIDER = prevProv;
+      if (prevKey === undefined) delete process.env.AI_API_KEY;
+      else process.env.AI_API_KEY = prevKey;
+      if (prevExt === undefined) delete process.env.AI_ENABLE_EXTERNAL;
+      else process.env.AI_ENABLE_EXTERNAL = prevExt;
+    }
+  });
+
+  it("detects country mentions accurately for international routing", () => {
+    expect(detectMentionedCountryCodes("Scholarships in Japan and Germany")).toEqual(
+      expect.arrayContaining(["JP", "DE"]),
+    );
+    expect(detectMentionedCountryCodes("Tell me about Chevening UK")).toContain("GB");
   });
 });

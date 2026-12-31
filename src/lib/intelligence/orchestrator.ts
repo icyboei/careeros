@@ -232,7 +232,7 @@ function buildOpenDate(dateStr: string | null): Date | null {
 }
 
 const NON_OPPORTUNITY_NOISE_RE =
-  /\b(faq|faqs|kyc|user.?manual|grievance|nodal.?officer|npci|aadhaar|how.?to.?(apply|register)|spoc|contact.?us|privacy|policy|policies|terms|tender|sitemap|login|about.?us|help.?desk|accessibility)\b/i;
+  /\b(faq|faqs|kyc|user.?manual|grievance|nodal.?officer|npci|aadhaar|how.?to.?(apply|register)|how-get-grant|managing-your-grant|visual-identity|host-a-fellowship|find-a-programme|placement-information|job-opportunities_en|erasmus-mundus-catalogue|cyberangriff|daad-interim|teaser|cookie|spoc|contact.?us|privacy|policy|policies|terms|tender|sitemap|login|about.?us|help.?desk|accessibility|alumni)\b/i;
 
 const OPPORTUNITY_LINK_KEYWORD_RE =
   /\b(exam|examination|recruit|recruitment|notice|notification|advert|advertisement|corrigendum|amendment|addendum|admit|schedule|result|scholarship|bursary|fellowship|competition|hackathon|challenge|research|admission|intern|internship|apprenticeship|job|career|guidelines|scheme|grant|programme|program|funding)\b/i;
@@ -352,14 +352,21 @@ export async function ingestDocumentUrlForSource(
     sourceUrl: retrieved.finalUrl,
     organisationHint: source.organisation,
     categorySlugHint: source.category.slug,
+    titleHint: parsed.titleHint ?? null,
+    descriptionHint: parsed.descriptionHint ?? null,
+    docKind: parsed.kind,
     text: parsed.text,
   });
+
+  const groundingText = [parsed.titleHint, parsed.descriptionHint, parsed.text]
+    .filter((s): s is string => typeof s === "string" && s.length > 0)
+    .join("\n");
 
   const verification = await runFiveStageVerification({
     registeredOriginUrl: source.officialUrl,
     retrievedUrl: retrieved.finalUrl,
     contentHash: retrieved.contentHash,
-    rawText: parsed.text,
+    rawText: groundingText,
     needsOcr: parsed.needsOcr,
     payload: extracted,
   });

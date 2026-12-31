@@ -198,11 +198,17 @@ async function AgentDashboardContent() {
         <CardContent className="space-y-3">
           {!aiStatus.llmConfigured && (
             <p className="text-xs text-muted-foreground">
-              No external LLM API key is configured; running deterministic
-              universal extraction (zero external API cost). Set{" "}
-              <code>AI_PROVIDER=openai-compatible</code> (or{" "}
-              <code>gemini</code>) and <code>AI_API_KEY</code> (or{" "}
-              <code>GEMINI_API_KEY</code>) to enable LLM extraction and chat.
+              External paid AI is{" "}
+              <strong>
+                {aiStatus.externalAiEnabled ? "enabled" : "disabled (safe default)"}
+              </strong>
+              ; running deterministic universal extraction (zero external API
+              cost, max {aiStatus.maxTokensPerCall} tokens/call limit when LLM
+              enabled). Set <code>AI_PROVIDER=ollama</code> +{" "}
+              <code>OLLAMA_MODEL</code> for free local LLM, or{" "}
+              <code>AI_ENABLE_EXTERNAL=true</code> with{" "}
+              <code>AI_PROVIDER=openai-compatible</code> / <code>gemini</code>{" "}
+              and API key after approval.
             </p>
           )}
           <div className="grid gap-3 rounded-md border bg-muted/40 p-3 text-xs sm:grid-cols-4">

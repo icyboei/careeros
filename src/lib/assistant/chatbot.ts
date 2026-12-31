@@ -29,19 +29,57 @@ function buildDeterministicGroundedAnswer(
   message: string,
   ctx: Awaited<ReturnType<typeof retrieveGroundedContext>>,
 ): string {
-  const { intent, selected, allPublishedCount, eligibilityMap, userProfile } =
-    ctx;
+  const {
+    intent,
+    selected,
+    allPublishedCount,
+    eligibilityMap,
+    userProfile,
+    mentionedCountries,
+    draftCountsByCountry,
+  } = ctx;
 
   if (allPublishedCount === 0) {
     return "There are currently no verified, published opportunities in the CareerOS database. Once official sources pass verification and are published, I can answer questions about deadlines, fees, eligibility, and preparation using those verified records.";
   }
 
-  if (intent === "INTERNATIONAL" && selected.length === 0) {
-    return "No verified opportunities outside India are currently published in the database. CareerOS only reports verified records and never invents international listings. As international official portals are monitored and verified, they will appear here automatically.";
+  if (intent === "INTERNATIONAL") {
+    if (selected.length === 0) {
+      const intlDrafts = Object.entries(draftCountsByCountry)
+        .filter(([cc]) => cc !== "IN")
+        .reduce((sum, [, n]) => sum + n, 0);
+      return `No verified opportunities outside India are currently published in the database.${
+        intlDrafts > 0
+          ? ` (${intlDrafts} unverified draft record(s) from international portals are currently held in review and are not cited as verified facts.)`
+          : ""
+      } CareerOS only reports verified published records and never invents listings.`;
+    }
+    const lines = selected.map((s) => {
+      const dl = s.opp.applicationDeadline
+        ? formatISTDateTime(s.opp.applicationDeadline)
+        : "Not stated on retrieved official page";
+      return `- **${s.opp.title}** (${s.opp.organisation}, **${s.opp.countryCode}**, ${s.opp.category.name}) — Status: ${s.lifecycle}, Deadline (IST): ${dl}. Source: ${s.opp.officialSourceUrl ?? "Not stated"}`;
+    });
+    return `Here are verified published opportunities outside India:\n\n${lines.join("\n")}\n\nAlways confirm current cycle dates and country-specific requirements on the official source before applying.`;
+  }
+
+  if (mentionedCountries.length > 0 && selected.length === 0) {
+    const held = mentionedCountries.reduce(
+      (sum, cc) => sum + (draftCountsByCountry[cc] ?? 0),
+      0,
+    );
+    return `No verified published opportunities for ${mentionedCountries.join(", ")} are currently in the database.${
+      held > 0
+        ? ` (${held} candidate draft(s) exist in review but are not yet verified for publication.)`
+        : ""
+    } I will not fabricate unverified listings.`;
   }
 
   if (intent === "OPEN_NOW" && selected.length === 0) {
-    return `There are currently no verified opportunities with an open application window in the database (${allPublishedCount} published record(s) are closed or do not have an active opening window). Ask "Show me opportunities I have missed" to review closed historical notifications, or check Explore once newly verified opportunities are published.`;
+    const rollingCount = ctx.selected.filter(
+      (s) => s.lifecycle === "NOT_STATED",
+    ).length;
+    return `There are currently no verified opportunities with a confirmed open application window in the database (${allPublishedCount} published record(s) are closed or have no stated cycle dates${rollingCount > 0 ? `, including ${rollingCount} with unstated deadline` : ""}). Ask "Show me opportunities I have missed" to review closed historical notifications, or check Explore for verified programmes whose cycle dates are published on official portals.`;
   }
 
   if (intent === "UPCOMING" && selected.length === 0) {
@@ -67,12 +105,14 @@ function buildDeterministicGroundedAnswer(
     return [
       `Comparison of **${a!.opp.title}** vs **${b!.opp.title}** (verified database records only):`,
       "",
+      `- **Country:** ${a!.opp.countryCode} | ${b!.opp.countryCode}`,
       `- **Organisation:** ${a!.opp.organisation} | ${b!.opp.organisation}`,
       `- **Category:** ${a!.opp.category.name} | ${b!.opp.category.name}`,
       `- **Status:** ${a!.lifecycle} | ${b!.lifecycle}`,
       `- **Deadline (IST):** ${formatISTDateTime(a!.opp.applicationDeadline)} | ${formatISTDateTime(b!.opp.applicationDeadline)}`,
       `- **Fee:** ${formatOptionalText(a!.opp.fee)} | ${formatOptionalText(b!.opp.fee)}`,
       `- **Qualification:** ${String(a!.payload.educationalQualifications ?? "Not stated")} | ${String(b!.payload.educationalQualifications ?? "Not stated")}`,
+      `- **Sources:** ${a!.opp.officialSourceUrl ?? "Not stated"} | ${b!.opp.officialSourceUrl ?? "Not stated"}`,
       "",
       "Always verify final details on the respective official sources before applying.",
     ].join("\n");
@@ -194,6 +234,10 @@ function buildDeterministicGroundedAnswer(
     parts.push(
       `- **Latest recorded update:** ${top.opp.changeEvents[0]!.summary}`,
     );
+  }
+  const topEvidence = ctx.citations[0]?.evidenceSnippets ?? [];
+  if (topEvidence.length > 0) {
+    parts.push(`- **Retrieved evidence:** ${topEvidence.join(" • ")}`);
   }
   parts.push(
     `- **Verified source:** ${top.opp.officialSourceUrl ?? "Not stated"} (verified ${formatISTDateTime(top.opp.lastVerifiedAt)})`,

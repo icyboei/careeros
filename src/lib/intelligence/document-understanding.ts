@@ -18,6 +18,8 @@ export interface ParsedDocumentContent {
   kind: "PDF" | "HTML" | "RSS" | "SITEMAP" | "TEXT";
   text: string;
   pages: string[];
+  titleHint?: string | null;
+  descriptionHint?: string | null;
   discoveredLinks: Array<{ url: string; label: string }>;
   paginationLinks: string[];
   needsOcr: boolean;
@@ -285,9 +287,16 @@ export async function parsePdfBuffer(
   }
 
   const result = await extractText(doc, { mergePages: false });
-  const pages = Array.isArray(result.text)
-    ? result.text
-    : [String(result.text ?? "")];
+  const pages = (
+    Array.isArray(result.text) ? result.text : [String(result.text ?? "")]
+  ).map((pg) =>
+    pg
+      .replace(/\0/g, "")
+      .replace(/[ \t]+/g, " ")
+      .replace(/\r\n/g, "\n")
+      .replace(/\n{3,}/g, "\n\n")
+      .trim(),
+  );
   let fullText = pages.join("\n\n").trim();
   const needsOcr = fullText.length < 80;
 
@@ -298,10 +307,37 @@ export async function parsePdfBuffer(
     }
   }
 
+  // Build a clean title hint from the first substantive non-boilerplate PDF line(s)
+  const firstLines = fullText
+    .split("\n")
+    .map((l) => l.trim())
+    .filter((l) => l.length >= 4 && l.length <= 120 && !/^(page \d+|\d+)$/i.test(l))
+    .slice(0, 6);
+  let titleHint: string | null = null;
+  if (firstLines.length > 0) {
+    const l0 = firstLines[0]!;
+    const l1 = firstLines[1];
+    // Combine split uppercase/short PDF banner titles (e.g. "SMART INDIA" + "HACKATHON 2026")
+    if (
+      l1 &&
+      l0.length <= 30 &&
+      l1.length <= 45 &&
+      !/[:.]$/.test(l0) &&
+      (l0 === l0.toUpperCase() || /^(notice|guidelines|advertisement)$/i.test(l0))
+    ) {
+      titleHint = `${l0} ${l1}`.replace(/\s+/g, " ").trim();
+    } else {
+      titleHint = l0;
+    }
+    titleHint = titleHint.replace(/#[A-Za-z0-9_]+.*$/, "").trim() || titleHint;
+  }
+
   return {
     kind: "PDF",
     text: fullText,
     pages,
+    titleHint,
+    descriptionHint: null,
     discoveredLinks: [],
     paginationLinks: [],
     needsOcr: fullText.length < 80,
@@ -383,6 +419,32 @@ export function parseFeedOrSitemapXml(
   };
 }
 
+function cleanHtmlTitleCandidate(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  let cleaned = raw.replace(/\s+/g, " ").trim();
+  // Strip common trailing portal suffixes after |, –, or —
+  cleaned = cleaned
+    .replace(/\s*[|\u2013\u2014]\s*[^|\u2013\u2014]{2,50}$/, "")
+    .replace(/\s+-\s+(?:Official|Home|Portal|EACEA|DAAD|Chevening|Fulbright).*$/i, "")
+    .trim();
+  if (cleaned.length < 5 || cleaned.length > 160) return null;
+  if (
+    /^(home|loading|skip to|student program site|index|untitled|request rejected|access denied|403 forbidden|404 not found)/i.test(
+      cleaned,
+    )
+  ) {
+    return null;
+  }
+  return cleaned;
+}
+
+function isGenericHeading(h: string | null): boolean {
+  if (!h) return true;
+  return /^(the\s+scholarship|scholarships?|fellowships?|overview|about|careers?\s*(?:home\s*\/\s*careers?)?|welcome|introduction|programmes?|programs?)$/i.test(
+    h.trim(),
+  );
+}
+
 export function parseHtmlContent(
   html: string,
   baseUrl: string,
@@ -410,18 +472,72 @@ export function parseHtmlContent(
     }
   });
 
-  $("script, style, noscript, svg").remove();
-  const mainText = $("main, article, [role='main']")
-    .text()
-    .replace(/\s+/g, " ")
-    .trim();
-  const bodyText = $("body").text().replace(/\s+/g, " ").trim();
-  const text = mainText.length >= 200 ? mainText : bodyText;
+  // Extract metadata hints before removing chrome elements
+  const ogTitle = $('meta[property="og:title"]').attr("content");
+  const docTitle = $("title").first().text();
+  const mainH1 = $("main h1, article h1, [role='main'] h1, h1")
+    .first()
+    .text();
+  const h1Clean = cleanHtmlTitleCandidate(mainH1);
+  const ogClean = cleanHtmlTitleCandidate(ogTitle);
+  const docClean = cleanHtmlTitleCandidate(docTitle);
+  const titleHint =
+    (h1Clean && !isGenericHeading(h1Clean) ? h1Clean : null) ??
+    (ogClean && !isGenericHeading(ogClean) ? ogClean : null) ??
+    (docClean && !isGenericHeading(docClean) ? docClean : null) ??
+    h1Clean ??
+    ogClean ??
+    docClean;
+
+  const metaDesc =
+    $('meta[name="description"]').attr("content")?.replace(/\s+/g, " ").trim() ??
+    $('meta[property="og:description"]')
+      .attr("content")
+      ?.replace(/\s+/g, " ")
+      .trim() ??
+    null;
+
+  // Remove non-content chrome before extracting readable blocks
+  $(
+    "script, style, noscript, svg, iframe, nav, footer, aside, [role='navigation'], [role='banner'], [role='contentinfo'], .skip-link, .breadcrumb, .breadcrumbs, .cookie, .cookie-banner, .visually-hidden, .sr-only, header nav",
+  ).remove();
+
+  // Preserve block boundaries as newlines for cleaner extraction & RAG excerpts
+  const root = $("main, article, [role='main']").first();
+  const scope = root.length > 0 && root.text().trim().length >= 160 ? root : $("body");
+  const blocks: string[] = [];
+  scope.find("h1, h2, h3, h4, p, li, tr").each((_, el) => {
+    const line = $(el).text().replace(/\s+/g, " ").trim();
+    if (
+      line.length >= 12 &&
+      !/^(skip to|cookie|privacy policy|all rights reserved|©|loading page|share on|follow us|in this section)/i.test(
+        line,
+      )
+    ) {
+      if (blocks[blocks.length - 1] !== line) {
+        blocks.push(line);
+      }
+    }
+  });
+
+  const blockText = blocks.join("\n").trim();
+  const rawFallback = scope.text().replace(/\s+/g, " ").trim();
+  const text = blockText.length >= 120 ? blockText : rawFallback;
+
+  const firstParagraph = blocks.find(
+    (b) => b.length >= 60 && b !== titleHint && !/^(page contents|menu|search)/i.test(b),
+  );
+  const descriptionHint =
+    metaDesc && metaDesc.length >= 40
+      ? metaDesc
+      : firstParagraph ?? null;
 
   return {
     kind: "HTML",
     text,
     pages: [text],
+    titleHint,
+    descriptionHint,
     discoveredLinks,
     paginationLinks,
     needsOcr: false,

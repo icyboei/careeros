@@ -15,6 +15,7 @@ export interface AssistantCitation {
   verificationStatus: "VERIFIED" | "CLOSED_HISTORICAL" | "UNAVAILABLE";
   verifiedAtIST: string | null;
   confidenceScore: number | null;
+  evidenceSnippets?: string[];
 }
 
 export interface AssistantTurn {
@@ -154,6 +155,25 @@ export function detectAssistantIntent(message: string): AssistantIntent {
   return "GENERAL_SEARCH";
 }
 
+const COUNTRY_MENTIONS: ReadonlyArray<[RegExp, string]> = [
+  [/\bindia\b|\bindian\b/i, "IN"],
+  [/\bgermany\b|\bgerman\b|\bdaad\b/i, "DE"],
+  [/\bunited kingdom\b|\buk\b|\bbritish\b|\bchevening\b/i, "GB"],
+  [/\bunited states\b|\busa\b|\bu\.s\.\b|\bamerican\b|\bfulbright\b/i, "US"],
+  [/\beurope\b|\beuropean\b|\beu\b|\berasmus\b/i, "EU"],
+  [/\bcanada\b|\bcanadian\b/i, "CA"],
+  [/\baustralia\b|\baustralian\b/i, "AU"],
+  [/\bjapan\b|\bjapanese\b|\bmext\b/i, "JP"],
+];
+
+export function detectMentionedCountryCodes(text: string): string[] {
+  const matched: string[] = [];
+  for (const [re, code] of COUNTRY_MENTIONS) {
+    if (re.test(text) && !matched.includes(code)) matched.push(code);
+  }
+  return matched;
+}
+
 export async function retrieveGroundedContext(params: {
   message: string;
   history: AssistantTurn[];
@@ -164,16 +184,25 @@ export async function retrieveGroundedContext(params: {
   const now = params.now ?? new Date();
   const intent = detectAssistantIntent(params.message);
   const currentTokens = tokenizeQuery(params.message);
+  const mentionedCountries = detectMentionedCountryCodes(params.message);
+  const isFollowUpPronoun =
+    /\b(it|its|that|this one|this exam|this scholarship|this programme|this program|there|same)\b/i.test(
+      params.message,
+    );
+  const lastAssistantText =
+    [...params.history].reverse().find((h) => h.role === "assistant")
+      ?.content ?? "";
   const recentContextText = params.history
     .slice(-4)
     .map((h) => h.content)
     .join(" ");
   const historyTokens = tokenizeQuery(recentContextText);
+  const lastAssistantTokens = tokenizeQuery(lastAssistantText);
 
   const testFilter =
     process.env.NODE_ENV === "production" ? { isTestData: false } : {};
 
-  const [opportunities, sourceStats] = await Promise.all([
+  const [opportunities, draftCountsByCountry, sourceStats] = await Promise.all([
     prisma.opportunity.findMany({
       where: {
         status: "PUBLISHED",
@@ -217,7 +246,12 @@ export async function retrieveGroundedContext(params: {
         },
       },
       orderBy: { createdAt: "desc" },
-      take: 40,
+      take: 60,
+    }),
+    prisma.opportunity.groupBy({
+      by: ["countryCode"],
+      where: { status: "DRAFT" },
+      _count: { _all: true },
     }),
     prisma.sourceRegistry.groupBy({
       by: ["reliability"],
@@ -274,7 +308,16 @@ export async function retrieveGroundedContext(params: {
       score += 50;
     }
     for (const tok of currentTokens) {
-      if (haystack.includes(tok)) score += 6;
+      if (opp.title.toLowerCase().includes(tok)) score += 10;
+      else if (haystack.includes(tok)) score += 6;
+    }
+    if (intent !== "COMPARE" && mentionedCountries.includes(opp.countryCode)) {
+      score += 14;
+    }
+    if (isFollowUpPronoun) {
+      for (const tok of lastAssistantTokens) {
+        if (opp.title.toLowerCase().includes(tok)) score += 7;
+      }
     }
     for (const tok of historyTokens) {
       if (haystack.includes(tok)) score += 1.5;
@@ -304,7 +347,7 @@ export async function retrieveGroundedContext(params: {
 
   scored.sort((a, b) => b.score - a.score);
 
-  const selected =
+  let selected =
     intent === "INTERNATIONAL"
       ? scored.filter((s) => s.opp.countryCode !== "IN").slice(0, 6)
       : intent === "OPEN_NOW"
@@ -318,29 +361,103 @@ export async function retrieveGroundedContext(params: {
                     s.lifecycle === "CLOSED" || s.lifecycle === "EXPIRED",
                 )
                 .slice(0, 6)
-            : scored.slice(0, 6);
+            : mentionedCountries.length > 0 && intent !== "COMPARE"
+              ? scored
+                  .filter((s) =>
+                    mentionedCountries.includes(s.opp.countryCode),
+                  )
+                  .slice(0, 6)
+              : scored.slice(0, 6);
 
-  const citations: AssistantCitation[] = selected.map((s) => ({
-    opportunityId: s.opp.id,
-    title: s.opp.title,
-    organisation: s.opp.organisation,
-    officialUrl: s.opp.officialSourceUrl,
-    documentVersion: s.ext?.sourceDocumentVersion.version ?? null,
-    verificationStatus:
-      s.lifecycle === "CLOSED" || s.lifecycle === "EXPIRED"
-        ? "CLOSED_HISTORICAL"
-        : s.opp.lastVerifiedAt
-          ? "VERIFIED"
-          : "UNAVAILABLE",
-    verifiedAtIST: s.opp.lastVerifiedAt
-      ? formatISTDateTime(s.opp.lastVerifiedAt)
-      : null,
-    confidenceScore: s.ext ? Number(s.ext.confidenceScore) : null,
-  }));
+  // For COMPARE queries, match each side of "and"/"vs"/"versus" separately
+  if (intent === "COMPARE") {
+    const splitMatch = params.message
+      .replace(/\bcompare\b/i, "")
+      .split(/\b(?:and|vs\.?|versus|with)\b/i)
+      .map((s) => tokenizeQuery(s))
+      .filter((t) => t.length > 0);
+    if (splitMatch.length >= 2) {
+      const scoreSide = (tokens: string[], excludeId?: string) => {
+        let best: (typeof scored)[number] | null = null;
+        let bestScore = -1;
+        for (const item of scored) {
+          if (excludeId && item.opp.id === excludeId) continue;
+          const h = `${item.opp.title} ${item.opp.organisation} ${item.opp.description}`.toLowerCase();
+          const s = tokens.reduce(
+            (acc, t) =>
+              acc +
+              (item.opp.title.toLowerCase().includes(t)
+                ? 10
+                : h.includes(t)
+                  ? 5
+                  : 0),
+            0,
+          );
+          if (s > bestScore) {
+            bestScore = s;
+            best = item;
+          }
+        }
+        return bestScore > 0 ? best : null;
+      };
+      const left = scoreSide(splitMatch[0]!);
+      const right = scoreSide(splitMatch[1]!, left?.opp.id);
+      if (left && right) {
+        selected = [left, right];
+      } else {
+        const positive = scored.filter((s) => s.score > 0);
+        selected = (positive.length >= 2 ? positive : scored).slice(0, 2);
+      }
+    } else {
+      const positive = scored.filter((s) => s.score > 0);
+      selected = (positive.length >= 2 ? positive : scored).slice(0, 2);
+    }
+  }
+
+  const citations: AssistantCitation[] = selected.map((s) => {
+    const fieldProvs = (s.payload.fieldProvenances ?? {}) as Record<
+      string,
+      string
+    >;
+    const provSnippets = Object.entries(fieldProvs)
+      .filter(([, v]) => typeof v === "string" && v.trim().length > 4)
+      .slice(0, 2)
+      .map(([k, v]) => `${k}: "${v.slice(0, 120)}"`);
+    const ruleProv = s.opp.ruleSets
+      .flatMap((rs) => rs.criteria)
+      .flatMap((c) => c.provenances)
+      .slice(0, 1)
+      .map(
+        (p) =>
+          `${p.sectionReference}${p.pageReference ? ` (p. ${p.pageReference})` : ""}: ${p.sourceNote}`,
+      );
+    return {
+      opportunityId: s.opp.id,
+      title: s.opp.title,
+      organisation: s.opp.organisation,
+      officialUrl: s.opp.officialSourceUrl,
+      documentVersion: s.ext?.sourceDocumentVersion.version ?? null,
+      verificationStatus:
+        s.lifecycle === "CLOSED" || s.lifecycle === "EXPIRED"
+          ? "CLOSED_HISTORICAL"
+          : s.opp.lastVerifiedAt
+            ? "VERIFIED"
+            : "UNAVAILABLE",
+      verifiedAtIST: s.opp.lastVerifiedAt
+        ? formatISTDateTime(s.opp.lastVerifiedAt)
+        : null,
+      confidenceScore: s.ext ? Number(s.ext.confidenceScore) : null,
+      evidenceSnippets: [...provSnippets, ...ruleProv].slice(0, 3),
+    };
+  });
 
   return {
     now,
     intent,
+    mentionedCountries,
+    draftCountsByCountry: Object.fromEntries(
+      draftCountsByCountry.map((d) => [d.countryCode, d._count._all]),
+    ),
     allPublishedCount: opportunities.length,
     selected,
     citations,

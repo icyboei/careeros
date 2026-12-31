@@ -1,3 +1,4 @@
+import { isBoilerplateOrNoiseTitle } from "@/lib/intelligence/extraction-strategies";
 import type {
   ExtractedOpportunityPayload,
   VerificationStagesResult,
@@ -99,8 +100,11 @@ export async function runFiveStageVerification(
       !normalizedRaw.includes(snippet.replace(/\s+/g, " ").toLowerCase()),
   );
 
+  const boilerplateTitle = isBoilerplateOrNoiseTitle(input.payload.title);
+
   const stage2Passed =
     missingCore.length === 0 &&
+    !boilerplateTitle &&
     !input.needsOcr &&
     ungroundedProvenances.length === 0 &&
     groundedCount >= 2;
@@ -109,6 +113,9 @@ export async function runFiveStageVerification(
     : [
         missingCore.length > 0
           ? `Missing core fields: ${missingCore.join(", ")}.`
+          : null,
+        boilerplateTitle
+          ? "Title appears to be boilerplate, navigation, loading text, or a non-opportunity document."
           : null,
         input.needsOcr ? "Document requires OCR (insufficient text)." : null,
         groundedCount < 2
