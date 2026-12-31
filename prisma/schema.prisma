@@ -1,0 +1,460 @@
+generator client {
+  provider = "prisma-client"
+  output   = "../src/generated/prisma"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum UserRole {
+  USER
+  ADMIN
+}
+
+enum OpportunityStatus {
+  DRAFT
+  PUBLISHED
+  ARCHIVED
+}
+
+enum EducationLevel {
+  DIPLOMA
+  UNDERGRADUATE
+  GRADUATE
+  POSTGRADUATE
+  DOCTORATE
+}
+
+enum MarksType {
+  PERCENTAGE
+  CGPA
+}
+
+enum ReservationCategory {
+  GENERAL
+  OBC_NCL
+  SC
+  ST
+  EWS
+}
+
+enum GenderOption {
+  FEMALE
+  MALE
+  OTHER
+  PREFER_NOT_TO_SAY
+}
+
+enum ConsentPurpose {
+  PROFILE_BASIC
+  ELIGIBILITY_OPTIONAL
+  PERSONALIZATION_FUTURE
+  MARKETING_COMMUNICATIONS
+}
+
+enum SourceType {
+  OFFICIAL_PDF_NOTICE
+  OFFICIAL_WEBPAGE
+  NOTICE_AMENDMENT
+  JOB_POSTING
+  PROGRAM_HANDBOOK
+  API_FEED
+}
+
+enum SourceVerificationStatus {
+  PENDING_VERIFICATION
+  VERIFIED
+  OUTDATED
+  CONFLICTING
+  REVOKED
+}
+
+enum RuleSetSourceRole {
+  PRIMARY
+  AMENDMENT
+  SUPPLEMENTARY
+}
+
+enum RuleSetStatus {
+  DRAFT
+  APPROVED
+  SUPERSEDED
+  ARCHIVED
+}
+
+enum CriterionType {
+  AGE_RANGE
+  EDUCATION_LEVEL
+  FIELD_OF_STUDY
+  ACADEMIC_SCORE
+  LOCATION
+  CITIZENSHIP
+  WORK_AUTHORIZATION
+  EXPERIENCE
+  SKILL_OR_CERTIFICATION
+  AVAILABILITY
+  INCOME_OR_FINANCIAL
+  INSTITUTION_OR_COHORT
+  ATTEMPT_LIMIT
+  DECLARATION
+  CUSTOM_ADAPTER
+}
+
+enum EligibilityOutcome {
+  ELIGIBLE
+  NOT_ELIGIBLE
+  CONDITIONAL
+  UNVERIFIED
+}
+
+model User {
+  id                     String                  @id @default(cuid())
+  name                   String
+  email                  String                  @unique
+  emailVerified          Boolean                 @default(false)
+  image                  String?
+  role                   UserRole                @default(USER)
+  dateOfBirth            DateTime                @db.Date
+  countryCode            String                  @default("IN")
+  preferredLanguage      String                  @default("en")
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+  sessions               Session[]
+  accounts               Account[]
+  profile                UserProfile?
+  consents               ConsentRecord[]
+  createdOpportunities   Opportunity[]           @relation("CreatedOpportunities")
+  verifiedOpportunities  Opportunity[]           @relation("VerifiedOpportunities")
+  auditLogs              AdminAuditLog[]
+  verifiedSourceVersions SourceDocumentVersion[] @relation("VerifiedSourceVersions")
+  createdRuleSets        EligibilityRuleSet[]    @relation("CreatedRuleSets")
+  approvedRuleSets       EligibilityRuleSet[]    @relation("ApprovedRuleSets")
+  eligibilityEvaluations EligibilityEvaluation[]
+  savedOpportunities     SavedOpportunity[]
+
+  @@map("user")
+}
+
+model UserProfile {
+  id                  String               @id @default(cuid())
+  userId              String               @unique
+  user                User                 @relation(fields: [userId], references: [id], onDelete: Cascade)
+  educationLevel      EducationLevel
+  degree              String
+  branch              String
+  graduationYear      Int
+  currentlyEnrolled   Boolean              @default(false)
+  marksType           MarksType
+  marksValue          Decimal              @db.Decimal(5, 2)
+  stateOfDomicile     String
+  reservationCategory ReservationCategory?
+  gender              GenderOption?
+  disabilityStatus    Boolean?
+  createdAt           DateTime             @default(now())
+  updatedAt           DateTime             @updatedAt
+
+  @@map("user_profile")
+}
+
+model ConsentRecord {
+  id            String         @id @default(cuid())
+  userId        String
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  purpose       ConsentPurpose
+  noticeVersion String
+  granted       Boolean
+  consentedAt   DateTime       @default(now())
+  withdrawnAt   DateTime?
+
+  @@index([userId, purpose])
+  @@map("consent_record")
+}
+
+model PrivacyDeletionLog {
+  id          String   @id @default(cuid())
+  userIdHmac  String
+  deletedRole UserRole
+  deletedAt   DateTime @default(now())
+  retainUntil DateTime
+
+  @@index([retainUntil])
+  @@map("privacy_deletion_log")
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  expiresAt DateTime
+  token     String   @unique
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+  ipAddress String?
+  userAgent String?
+  userId    String
+  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+  @@map("session")
+}
+
+model Account {
+  id                    String    @id @default(cuid())
+  accountId             String
+  providerId            String
+  userId                String
+  user                  User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  accessToken           String?
+  refreshToken          String?
+  idToken               String?
+  accessTokenExpiresAt  DateTime?
+  refreshTokenExpiresAt DateTime?
+  scope                 String?
+  password              String?
+  createdAt             DateTime  @default(now())
+  updatedAt             DateTime  @updatedAt
+
+  @@index([userId])
+  @@map("account")
+}
+
+model Verification {
+  id         String   @id @default(cuid())
+  identifier String
+  value      String
+  expiresAt  DateTime
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
+
+  @@index([identifier])
+  @@map("verification")
+}
+
+model RateLimit {
+  id          String @id @default(cuid())
+  key         String @unique
+  count       Int
+  lastRequest BigInt
+
+  @@map("rateLimit")
+}
+
+model Category {
+  id               String        @id @default(cuid())
+  slug             String        @unique
+  name             String
+  description      String?
+  defaultAdapterId String?
+  isActive         Boolean       @default(true)
+  createdAt        DateTime      @default(now())
+  updatedAt        DateTime      @updatedAt
+  opportunities    Opportunity[]
+
+  @@map("category")
+}
+
+model Opportunity {
+  id                     String                  @id @default(cuid())
+  title                  String
+  organisation           String
+  countryCode            String                  @default("IN")
+  categoryId             String
+  category               Category                @relation(fields: [categoryId], references: [id])
+  description            String
+  officialSourceUrl      String?
+  applicationOpenDate    DateTime?
+  applicationDeadline    DateTime?
+  fee                    String?
+  status                 OpportunityStatus       @default(DRAFT)
+  lastVerifiedAt         DateTime?
+  verifiedByAdminId      String?
+  verifiedByAdmin        User?                   @relation("VerifiedOpportunities", fields: [verifiedByAdminId], references: [id], onDelete: SetNull)
+  createdByAdminId       String
+  createdByAdmin         User                    @relation("CreatedOpportunities", fields: [createdByAdminId], references: [id])
+  isTestData             Boolean                 @default(false)
+  createdAt              DateTime                @default(now())
+  updatedAt              DateTime                @updatedAt
+  sourceDocuments        SourceDocument[]
+  ruleSets               EligibilityRuleSet[]
+  eligibilityEvaluations EligibilityEvaluation[]
+  savedByUsers           SavedOpportunity[]
+
+  @@index([status, countryCode])
+  @@index([categoryId])
+  @@index([applicationDeadline])
+  @@map("opportunity")
+}
+
+model AdminAuditLog {
+  id          String   @id @default(cuid())
+  adminUserId String
+  adminUser   User     @relation(fields: [adminUserId], references: [id])
+  action      String
+  entityType  String
+  entityId    String
+  details     Json?
+  createdAt   DateTime @default(now())
+
+  @@index([entityType, entityId])
+  @@index([adminUserId])
+  @@map("admin_audit_log")
+}
+
+model SourceDocument {
+  id            String                  @id @default(cuid())
+  opportunityId String
+  opportunity   Opportunity             @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  sourceType    SourceType
+  title         String
+  referenceCode String?
+  sourceUrl     String
+  createdAt     DateTime                @default(now())
+  updatedAt     DateTime                @updatedAt
+  versions      SourceDocumentVersion[]
+
+  @@index([opportunityId])
+  @@map("source_document")
+}
+
+model SourceDocumentVersion {
+  id                   String                      @id @default(cuid())
+  sourceDocumentId     String
+  sourceDocument       SourceDocument              @relation(fields: [sourceDocumentId], references: [id], onDelete: Cascade)
+  version              Int
+  publishedAt          DateTime?                   @db.Date
+  retrievedAt          DateTime
+  contentHash          String
+  archiveRef           String
+  verificationStatus   SourceVerificationStatus    @default(PENDING_VERIFICATION)
+  verificationEvidence String?
+  verifiedByAdminId    String?
+  verifiedByAdmin      User?                       @relation("VerifiedSourceVersions", fields: [verifiedByAdminId], references: [id], onDelete: SetNull)
+  verifiedAt           DateTime?
+  supersedesVersionId  String?
+  supersedesVersion    SourceDocumentVersion?      @relation("SourceSupersession", fields: [supersedesVersionId], references: [id], onDelete: SetNull)
+  supersededBy         SourceDocumentVersion[]     @relation("SourceSupersession")
+  createdAt            DateTime                    @default(now())
+  ruleSetLinks         RuleSetSource[]
+  criterionProvenances CriterionSourceProvenance[]
+
+  @@unique([sourceDocumentId, version])
+  @@index([verificationStatus])
+  @@map("source_document_version")
+}
+
+model EligibilityRuleSet {
+  id                        String                  @id @default(cuid())
+  opportunityId             String
+  opportunity               Opportunity             @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  cycleLabel                String?
+  scopeCode                 String                  @default("DEFAULT")
+  scopeName                 String                  @default("General")
+  version                   Int
+  status                    RuleSetStatus           @default(DRAFT)
+  adapterId                 String                  @default("universal-core")
+  adapterVersion            String                  @default("1.0.0")
+  engineVersion             String                  @default("1.0.0")
+  applicationTimezone       String                  @default("UTC")
+  applicationOpenAt         DateTime?
+  applicationOpenPrecision  String?
+  applicationCloseAt        DateTime?
+  applicationClosePrecision String?
+  effectiveFrom             DateTime
+  effectiveTo               DateTime?
+  createdByAdminId          String
+  createdByAdmin            User                    @relation("CreatedRuleSets", fields: [createdByAdminId], references: [id])
+  approvedByAdminId         String?
+  approvedByAdmin           User?                   @relation("ApprovedRuleSets", fields: [approvedByAdminId], references: [id], onDelete: SetNull)
+  approvedAt                DateTime?
+  createdAt                 DateTime                @default(now())
+  updatedAt                 DateTime                @updatedAt
+  sources                   RuleSetSource[]
+  criteria                  EligibilityCriterion[]
+  evaluations               EligibilityEvaluation[]
+
+  @@unique([opportunityId, scopeCode, version])
+  @@index([opportunityId, scopeCode, status, effectiveFrom, effectiveTo], map: "eligibility_rule_set_lookup_idx")
+  @@map("eligibility_rule_set")
+}
+
+model RuleSetSource {
+  id                      String                @id @default(cuid())
+  ruleSetId               String
+  ruleSet                 EligibilityRuleSet    @relation(fields: [ruleSetId], references: [id], onDelete: Cascade)
+  sourceDocumentVersionId String
+  sourceDocumentVersion   SourceDocumentVersion @relation(fields: [sourceDocumentVersionId], references: [id])
+  role                    RuleSetSourceRole     @default(PRIMARY)
+  precedenceOrder         Int                   @default(1)
+
+  @@unique([ruleSetId, sourceDocumentVersionId])
+  @@map("rule_set_source")
+}
+
+model EligibilityCriterion {
+  id          String                      @id @default(cuid())
+  ruleSetId   String
+  ruleSet     EligibilityRuleSet          @relation(fields: [ruleSetId], references: [id], onDelete: Cascade)
+  type        CriterionType
+  label       String
+  mandatory   Boolean                     @default(true)
+  sortOrder   Int
+  config      Json
+  provenances CriterionSourceProvenance[]
+
+  @@index([ruleSetId, sortOrder])
+  @@map("eligibility_criterion")
+}
+
+model CriterionSourceProvenance {
+  id                      String                @id @default(cuid())
+  criterionId             String
+  criterion               EligibilityCriterion  @relation(fields: [criterionId], references: [id], onDelete: Cascade)
+  sourceDocumentVersionId String
+  sourceDocumentVersion   SourceDocumentVersion @relation(fields: [sourceDocumentVersionId], references: [id])
+  pageReference           String?
+  sectionReference        String
+  tableReference          String?
+  sourceNote              String
+
+  @@index([criterionId])
+  @@map("criterion_source_provenance")
+}
+
+model EligibilityEvaluation {
+  id                      String             @id @default(cuid())
+  userId                  String
+  user                    User               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  opportunityId           String
+  opportunity             Opportunity        @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  ruleSetId               String
+  ruleSet                 EligibilityRuleSet @relation(fields: [ruleSetId], references: [id])
+  ruleSetVersion          Int
+  cycleLabel              String?
+  scopeCode               String
+  scopeName               String
+  engineVersion           String
+  adapterId               String
+  adapterVersion          String
+  sourceSnapshot          Json
+  criteriaSnapshot        Json
+  profileUpdatedAt        DateTime?
+  overallOutcome          EligibilityOutcome
+  applicationWindowStatus String
+  criterionOutcomes       Json
+  evaluatedAt             DateTime           @default(now())
+
+  @@index([userId, opportunityId, evaluatedAt])
+  @@map("eligibility_evaluation")
+}
+
+model SavedOpportunity {
+  id            String      @id @default(cuid())
+  userId        String
+  user          User        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  opportunityId String
+  opportunity   Opportunity @relation(fields: [opportunityId], references: [id], onDelete: Cascade)
+  savedAt       DateTime    @default(now())
+
+  @@unique([userId, opportunityId])
+  @@index([userId, savedAt])
+  @@map("saved_opportunity")
+}
