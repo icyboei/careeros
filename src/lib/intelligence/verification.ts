@@ -13,13 +13,6 @@ export interface VerificationInput {
   payload: ExtractedOpportunityPayload;
 }
 
-function isValidIsoDate(val: string | null): boolean {
-  if (!val) return true;
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
-  const d = new Date(`${val}T00:00:00.000Z`);
-  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === val;
-}
-
 export type DuplicateLookupFn = (
   title: string,
   organisation: string,
@@ -49,13 +42,17 @@ async function defaultDuplicateLookup(
   return existing?.id ?? null;
 }
 
+function isValidIsoDate(val: string | null): boolean {
+  if (!val) return true;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+  const d = new Date(`${val}T00:00:00.000Z`);
+  return !Number.isNaN(d.getTime()) && d.toISOString().slice(0, 10) === val;
+}
+
 /**
- * 5-Stage Verification & Reliability Engine:
- * 1. Source Verification
- * 2. Extraction Validation
- * 3. Consistency Validation
- * 4. Duplicate Detection
- * 5. Confidence Assessment
+ * 5-Stage Evidence-Based Verification & Reliability Engine.
+ * An official domain alone never establishes VERIFIED status;
+ * grounded field provenance and structured extraction evidence are required.
  */
 export async function runFiveStageVerification(
   input: VerificationInput,
@@ -83,30 +80,40 @@ export async function runFiveStageVerification(
     stage1Details = "Invalid source URL format.";
   }
 
-  // Stage 2: Extraction Validation
+  // Stage 2: Extraction Validation & Grounded Provenance
   const missingCore: string[] = [];
   if (!input.payload.title) missingCore.push("title");
   if (!input.payload.organisation) missingCore.push("organisation");
   if (!input.payload.description) missingCore.push("description");
 
+  const normalizedRaw = input.rawText.replace(/\s+/g, " ").toLowerCase();
   const provenanceEntries = Object.entries(input.payload.fieldProvenances);
+  const groundedCount = provenanceEntries.filter(
+    ([, snippet]) =>
+      snippet.length > 3 &&
+      normalizedRaw.includes(snippet.replace(/\s+/g, " ").toLowerCase()),
+  ).length;
   const ungroundedProvenances = provenanceEntries.filter(
     ([, snippet]) =>
       snippet.length > 3 &&
-      !input.rawText.toLowerCase().includes(snippet.toLowerCase()),
+      !normalizedRaw.includes(snippet.replace(/\s+/g, " ").toLowerCase()),
   );
 
   const stage2Passed =
     missingCore.length === 0 &&
     !input.needsOcr &&
-    ungroundedProvenances.length === 0;
+    ungroundedProvenances.length === 0 &&
+    groundedCount >= 2;
   const stage2Details = stage2Passed
-    ? `Core fields extracted and ${provenanceEntries.length} provenance snippets grounded in source text.`
+    ? `Core fields extracted with ${groundedCount} grounded provenance excerpt(s).`
     : [
         missingCore.length > 0
           ? `Missing core fields: ${missingCore.join(", ")}.`
           : null,
         input.needsOcr ? "Document requires OCR (insufficient text)." : null,
+        groundedCount < 2
+          ? `Insufficient grounded field provenance (${groundedCount} < 2).`
+          : null,
         ungroundedProvenances.length > 0
           ? `Ungrounded provenance for: ${ungroundedProvenances.map(([k]) => k).join(", ")}.`
           : null,
@@ -159,25 +166,28 @@ export async function runFiveStageVerification(
 
   const stage4Passed = true;
   const stage4Details = matchedOpportunityId
-    ? `Matched existing opportunity (${matchedOpportunityId}) for update/deduplication.`
+    ? `Matched existing opportunity (${matchedOpportunityId}) for revision/deduplication.`
     : "No duplicate opportunity found; new record.";
 
-  // Stage 5: Confidence Assessment
+  // Stage 5: Evidence-Based Confidence Assessment
+  // Domain alone contributes only 0.15; extracted & grounded evidence is required for VERIFIED.
   const reasons: string[] = [];
   let score = 0;
-  if (stage1Passed) score += 0.25;
+  if (stage1Passed) score += 0.15;
   else reasons.push("Failed Stage 1 source verification.");
 
-  if (stage2Passed) score += 0.25;
-  else reasons.push("Failed Stage 2 extraction validation.");
+  if (stage2Passed) score += 0.35;
+  else reasons.push("Insufficient grounded extraction evidence.");
 
-  if (stage3Passed) score += 0.2;
+  if (stage3Passed) score += 0.15;
   else reasons.push("Failed Stage 3 consistency validation.");
 
-  if (input.payload.applicationCloseDate) score += 0.1;
+  if (input.payload.applicationCloseDate) score += 0.15;
   else reasons.push("Closing date not stated.");
 
   if (input.payload.educationalQualifications) score += 0.1;
+  else reasons.push("Educational qualification not extracted.");
+
   if (input.payload.advertisementNumber || input.payload.fee) score += 0.1;
 
   const confidenceScore = Number(Math.min(1, score).toFixed(3));

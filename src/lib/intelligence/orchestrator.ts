@@ -14,6 +14,35 @@ export interface PipelineOptions {
   triggerType?: "MANUAL" | "SCHEDULED";
   autoPublishVerified?: boolean;
   ocrProvider?: OcrProvider;
+  now?: Date;
+}
+
+export interface SchedulableSource {
+  isActive: boolean;
+  monitoringFrequencyMinutes: number;
+  lastSuccessAt: Date | null;
+  nextRetryAt: Date | null;
+}
+
+/**
+ * Determines if an active SourceRegistry entry is due for checking,
+ * respecting both nextRetryAt (backoff on failure) and monitoringFrequencyMinutes.
+ */
+export function isSourceDue(
+  source: SchedulableSource,
+  now: Date = new Date(),
+): boolean {
+  if (!source.isActive) {
+    return false;
+  }
+  if (source.nextRetryAt !== null) {
+    return source.nextRetryAt.getTime() <= now.getTime();
+  }
+  if (source.lastSuccessAt === null) {
+    return true;
+  }
+  const intervalMs = source.monitoringFrequencyMinutes * 60_000;
+  return now.getTime() - source.lastSuccessAt.getTime() >= intervalMs;
 }
 
 function buildDeadlineDate(
@@ -65,6 +94,7 @@ export async function ingestDocumentUrlForSource(
       sourceDocumentId: existingVersion.sourceDocumentId,
       extractionId: null,
       opportunityId: null,
+      published: false,
       discoveredLinks: [] as Array<{ url: string; label: string }>,
     };
   }
@@ -95,13 +125,15 @@ export async function ingestDocumentUrlForSource(
         sourceDocumentId: null,
         extractionId: null,
         opportunityId: null,
+        published: false,
         discoveredLinks: relevantLinks,
       };
     }
   }
+
   const aiProvider = resolveAiProvider();
   const extracted = await aiProvider.extractStructuredOpportunity({
-    sourceUrl: retrieved.url,
+    sourceUrl: retrieved.finalUrl,
     organisationHint: source.organisation,
     categorySlugHint: source.category.slug,
     text: parsed.text,
@@ -109,7 +141,7 @@ export async function ingestDocumentUrlForSource(
 
   const verification = await runFiveStageVerification({
     registeredOriginUrl: source.officialUrl,
-    retrievedUrl: retrieved.url,
+    retrievedUrl: retrieved.finalUrl,
     contentHash: retrieved.contentHash,
     rawText: parsed.text,
     needsOcr: parsed.needsOcr,
@@ -119,14 +151,6 @@ export async function ingestDocumentUrlForSource(
   const recommended = verification.stage5ConfidenceAssessment.recommendedStatus;
   const shouldPublish =
     Boolean(options.autoPublishVerified) && recommended === "VERIFIED";
-
-  const extractionStatus = shouldPublish
-    ? "PUBLISHED"
-    : recommended === "REJECTED"
-      ? "REJECTED"
-      : recommended === "VERIFIED"
-        ? "VERIFIED"
-        : "NEEDS_REVIEW";
 
   const openDate = buildOpenDate(extracted.applicationOpenDate);
   const closeDate = buildDeadlineDate(
@@ -138,6 +162,7 @@ export async function ingestDocumentUrlForSource(
     const matchedOppId =
       verification.stage4DuplicateDetection.matchedOpportunityId;
     let opportunityId = matchedOppId;
+    let isRevision = false;
 
     if (!opportunityId && extracted.title) {
       const opp = await tx.opportunity.create({
@@ -149,7 +174,8 @@ export async function ingestDocumentUrlForSource(
           description:
             extracted.description ??
             `Discovered from official source: ${source.name}`,
-          officialSourceUrl: extracted.officialNotificationUrl ?? retrieved.url,
+          officialSourceUrl:
+            extracted.officialNotificationUrl ?? retrieved.finalUrl,
           applicationOpenDate: openDate,
           applicationDeadline: closeDate,
           fee: extracted.fee,
@@ -173,6 +199,34 @@ export async function ingestDocumentUrlForSource(
             verification.stage5ConfidenceAssessment.confidenceScore,
         },
       });
+    } else if (opportunityId) {
+      isRevision = true;
+      if (shouldPublish) {
+        await tx.opportunity.update({
+          where: { id: opportunityId },
+          data: {
+            description: extracted.description ?? undefined,
+            applicationOpenDate: openDate ?? undefined,
+            applicationDeadline: closeDate ?? undefined,
+            fee: extracted.fee ?? undefined,
+            lastVerifiedAt: new Date(),
+            verifiedByAdminId: options.adminUserId,
+            status: "PUBLISHED",
+          },
+        });
+
+        await recordAdminAuditLog(tx, {
+          adminUserId: options.adminUserId,
+          action: "UPDATE_OPPORTUNITY",
+          entityType: "OPPORTUNITY",
+          entityId: opportunityId,
+          details: {
+            revisedByAgent: true,
+            sourceRegistryId: source.id,
+            contentHash: retrieved.contentHash,
+          },
+        });
+      }
     }
 
     if (!opportunityId) {
@@ -181,27 +235,60 @@ export async function ingestDocumentUrlForSource(
       );
     }
 
-    const sourceDoc = await tx.sourceDocument.create({
-      data: {
+    // Reuse existing SourceDocument for the same (opportunityId, sourceUrl) to version cleanly
+    let sourceDoc = await tx.sourceDocument.findFirst({
+      where: {
         opportunityId,
-        sourceRegistryId: source.id,
-        sourceType: retrieved.url.toLowerCase().endsWith(".pdf")
-          ? "OFFICIAL_PDF_NOTICE"
-          : source.sourceType,
-        title: extracted.title ?? source.name,
-        referenceCode: extracted.advertisementNumber,
-        sourceUrl: retrieved.url,
+        sourceUrl: retrieved.finalUrl,
+      },
+      include: {
+        versions: {
+          orderBy: { version: "desc" },
+          take: 1,
+        },
       },
     });
+
+    if (!sourceDoc) {
+      sourceDoc = await tx.sourceDocument.create({
+        data: {
+          opportunityId,
+          sourceRegistryId: source.id,
+          sourceType: retrieved.finalUrl.toLowerCase().endsWith(".pdf")
+            ? "OFFICIAL_PDF_NOTICE"
+            : source.sourceType,
+          title: extracted.title ?? source.name,
+          referenceCode: extracted.advertisementNumber,
+          sourceUrl: retrieved.finalUrl,
+        },
+        include: {
+          versions: {
+            orderBy: { version: "desc" },
+            take: 1,
+          },
+        },
+      });
+    }
+
+    const previousVersion = sourceDoc.versions[0] ?? null;
+    const nextVersionNumber = previousVersion ? previousVersion.version + 1 : 1;
+
+    if (previousVersion) {
+      await tx.sourceDocumentVersion.update({
+        where: { id: previousVersion.id },
+        data: { verificationStatus: "OUTDATED" },
+      });
+    }
 
     const docVersion = await tx.sourceDocumentVersion.create({
       data: {
         sourceDocumentId: sourceDoc.id,
-        version: 1,
+        version: nextVersionNumber,
         publishedAt: openDate,
         retrievedAt: retrieved.retrievedAt,
         contentHash: retrieved.contentHash,
-        archiveRef: retrieved.url,
+        archiveRef: retrieved.finalUrl,
+        supersedesVersionId: previousVersion?.id ?? null,
         verificationStatus:
           recommended === "VERIFIED"
             ? "VERIFIED"
@@ -217,6 +304,18 @@ export async function ingestDocumentUrlForSource(
         verifiedAt: recommended === "VERIFIED" ? new Date() : null,
       },
     });
+
+    const extractionStatus = shouldPublish
+      ? isRevision
+        ? "UPDATED"
+        : "PUBLISHED"
+      : recommended === "REJECTED"
+        ? "REJECTED"
+        : recommended === "VERIFIED"
+          ? isRevision
+            ? "UPDATED"
+            : "VERIFIED"
+          : "NEEDS_REVIEW";
 
     const extraction = await tx.documentExtraction.create({
       data: {
@@ -236,8 +335,10 @@ export async function ingestDocumentUrlForSource(
     return {
       status: "CREATED" as const,
       sourceDocumentId: sourceDoc.id,
+      sourceVersionNumber: nextVersionNumber,
       extractionId: extraction.id,
       opportunityId,
+      isRevision,
       published: shouldPublish,
       discoveredLinks:
         parsed.kind === "HTML"
@@ -255,8 +356,27 @@ export async function ingestDocumentUrlForSource(
  * Runs the autonomous Opportunity Discovery & Monitoring pipeline across active due sources.
  */
 export async function runDiscoveryPipeline(
-  options: PipelineOptions & { sourceRegistryIds?: string[] },
+  options: PipelineOptions & {
+    sourceRegistryIds?: string[];
+    forceCheck?: boolean;
+  },
 ) {
+  const now = options.now ?? new Date();
+
+  // Recover stale RUNNING runs older than 15 minutes
+  const staleCutoff = new Date(now.getTime() - 15 * 60_000);
+  await prisma.agentExecutionLog.updateMany({
+    where: {
+      status: "RUNNING",
+      startedAt: { lt: staleCutoff },
+    },
+    data: {
+      status: "FAILED",
+      summary: "Marked FAILED after exceeding 15-minute execution timeout.",
+      finishedAt: now,
+    },
+  });
+
   const aiProvider = resolveAiProvider();
   const run = await prisma.agentExecutionLog.create({
     data: {
@@ -267,18 +387,19 @@ export async function runDiscoveryPipeline(
     },
   });
 
-  const now = new Date();
-  const dueSources = await prisma.sourceRegistry.findMany({
+  const activeSources = await prisma.sourceRegistry.findMany({
     where: {
       isActive: true,
       ...(options.sourceRegistryIds
         ? { id: { in: options.sourceRegistryIds } }
-        : {
-            OR: [{ nextRetryAt: null }, { nextRetryAt: { lte: now } }],
-          }),
+        : {}),
     },
     orderBy: { lastCheckedAt: "asc" },
   });
+
+  const dueSources = options.forceCheck
+    ? activeSources
+    : activeSources.filter((s) => isSourceDue(s, now));
 
   let sourcesChecked = 0;
   let documentsRetrieved = 0;
@@ -405,7 +526,7 @@ export async function runDiscoveryPipeline(
       extractionsCreated,
       opportunitiesPublished,
       errorsCount,
-      summary: `Checked ${sourcesChecked} source(s), retrieved ${documentsRetrieved} new doc(s), created ${extractionsCreated} extraction(s), published ${opportunitiesPublished}, errors ${errorsCount}.`,
+      summary: `Checked ${sourcesChecked} due source(s) (of ${activeSources.length} active), retrieved ${documentsRetrieved} new doc(s), created ${extractionsCreated} extraction(s), published ${opportunitiesPublished}, errors ${errorsCount}.`,
       finishedAt: new Date(),
     },
   });

@@ -17,11 +17,13 @@ import {
 } from "@/components/ui/card";
 import { requireAdminUser } from "@/lib/auth-guards";
 import { formatISTDateTime } from "@/lib/dates";
+import { getAiProviderStatus } from "@/lib/intelligence/ai-provider";
 import { getActiveCategories } from "@/lib/opportunity-queries";
 import { prisma } from "@/lib/prisma";
 
 async function AgentDashboardContent() {
   await requireAdminUser();
+  const aiStatus = getAiProviderStatus();
 
   const [
     categories,
@@ -101,12 +103,28 @@ async function AgentDashboardContent() {
 
       <Card>
         <CardHeader>
-          <CardTitle>Autonomous Discovery Control</CardTitle>
-          <CardDescription>
-            Last synchronization: {formatISTDateTime(lastSync)}
-          </CardDescription>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <CardTitle>Autonomous Discovery Control</CardTitle>
+              <CardDescription>
+                Last synchronization: {formatISTDateTime(lastSync)}
+              </CardDescription>
+            </div>
+            <Badge variant={aiStatus.llmConfigured ? "default" : "outline"}>
+              Extraction Mode: {aiStatus.mode} ({aiStatus.providerId}:
+              {aiStatus.modelId})
+            </Badge>
+          </div>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-3">
+          {!aiStatus.llmConfigured && (
+            <p className="text-xs text-muted-foreground">
+              No external LLM API key is configured; running deterministic
+              heuristic extraction (zero external API cost). Set{" "}
+              <code>AI_PROVIDER=openai-compatible</code> and{" "}
+              <code>AI_API_KEY</code> to enable LLM extraction.
+            </p>
+          )}
           <TriggerSyncButton />
         </CardContent>
       </Card>
@@ -149,8 +167,12 @@ async function AgentDashboardContent() {
                     {src.officialUrl}
                   </p>
                   <p className="text-xs text-muted-foreground">
-                    Reliability: {src.reliability} • Last checked:{" "}
+                    Reliability: {src.reliability} • Every{" "}
+                    {src.monitoringFrequencyMinutes}m • Last checked:{" "}
                     {formatISTDateTime(src.lastCheckedAt)}
+                    {src.nextRetryAt
+                      ? ` • Next retry: ${formatISTDateTime(src.nextRetryAt)}`
+                      : ""}
                   </p>
                 </div>
                 <div className="flex items-center gap-2">
@@ -202,7 +224,9 @@ async function AgentDashboardContent() {
                   >
                     {ext.status}
                   </Badge>
-                  {ext.status === "NEEDS_REVIEW" && (
+                  {(ext.status === "NEEDS_REVIEW" ||
+                    ext.status === "VERIFIED" ||
+                    ext.status === "UPDATED") && (
                     <ExtractionReviewButtons extractionId={ext.id} />
                   )}
                 </div>

@@ -1,9 +1,12 @@
 import { createHash } from "node:crypto";
+import dns from "node:dns/promises";
+import net from "node:net";
 import * as cheerio from "cheerio";
 import { extractText } from "unpdf";
 
 export interface RetrievedDocument {
   url: string;
+  finalUrl: string;
   contentType: string;
   buffer: Buffer;
   contentHash: string;
@@ -26,12 +29,80 @@ export interface OcrProvider {
 
 const MAX_BYTES = 25 * 1024 * 1024; // 25 MB safety limit
 const FETCH_TIMEOUT_MS = 25_000;
+const MAX_REDIRECTS = 5;
 
-export function assertSafeHttpUrl(rawUrl: string): URL {
+export function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = ip.toLowerCase();
+  if (net.isIPv4(normalized)) {
+    const parts = normalized.split(".").map(Number);
+    const [a, b] = parts;
+    if (a === undefined || b === undefined) return true;
+    if (a === 0 || a === 10 || a === 127) return true;
+    if (a === 169 && b === 254) return true; // Link-local / cloud metadata
+    if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
+    if (a === 192 && b === 168) return true; // RFC1918
+    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT
+    if (a >= 224) return true; // Multicast / reserved
+    return false;
+  }
+  if (net.isIPv6(normalized)) {
+    if (normalized === "::" || normalized === "::1") return true;
+    if (normalized.startsWith("fc") || normalized.startsWith("fd")) return true; // ULA
+    if (normalized.startsWith("fe80:")) return true; // Link-local
+    if (normalized.startsWith("::ffff:")) {
+      return isPrivateOrReservedIp(normalized.slice(7));
+    }
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Validates that a URL is public HTTP(S) and does not target localhost or private/reserved networks.
+ */
+export async function assertSafePublicHttpUrl(
+  rawUrl: string,
+  resolveDns: boolean = true,
+): Promise<URL> {
   const parsed = new URL(rawUrl);
   if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
     throw new Error(`Unsupported protocol: ${parsed.protocol}`);
   }
+  if (parsed.username || parsed.password) {
+    throw new Error("URLs with embedded credentials are not permitted.");
+  }
+
+  const host = parsed.hostname.toLowerCase();
+  if (
+    host === "localhost" ||
+    host.endsWith(".localhost") ||
+    host.endsWith(".local") ||
+    host.endsWith(".internal")
+  ) {
+    throw new Error(`Blocked internal hostname: ${host}`);
+  }
+
+  if (net.isIP(host)) {
+    if (isPrivateOrReservedIp(host)) {
+      throw new Error(`Blocked private or reserved IP address: ${host}`);
+    }
+    return parsed;
+  }
+
+  if (resolveDns) {
+    const records = await dns.lookup(host, { all: true });
+    if (records.length === 0) {
+      throw new Error(`DNS resolution failed for ${host}`);
+    }
+    for (const rec of records) {
+      if (isPrivateOrReservedIp(rec.address)) {
+        throw new Error(
+          `Blocked hostname ${host} resolving to private/reserved IP ${rec.address}`,
+        );
+      }
+    }
+  }
+
   return parsed;
 }
 
@@ -40,26 +111,52 @@ export function sha256Hex(buffer: Buffer): string {
 }
 
 /**
- * Compliant document retrieval (no auth/CAPTCHA bypass, explicit User-Agent, timeout & size limit).
+ * Compliant document retrieval with SSRF protection and per-hop redirect validation.
  */
 export async function fetchOfficialDocument(
   url: string,
 ): Promise<RetrievedDocument> {
-  const parsed = assertSafeHttpUrl(url);
+  let currentUrl = (await assertSafePublicHttpUrl(url)).toString();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
 
   try {
-    const response = await fetch(parsed.toString(), {
-      signal: controller.signal,
-      headers: {
-        "User-Agent": "CareerOS-Intelligence-Bot/1.0 (official-source-monitor)",
-        Accept: "application/pdf,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-      },
-    });
+    let response: Response | null = null;
 
-    if (!response.ok) {
-      throw new Error(`HTTP ${response.status} fetching ${parsed.toString()}`);
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+      response = await fetch(currentUrl, {
+        signal: controller.signal,
+        redirect: "manual",
+        headers: {
+          "User-Agent":
+            "CareerOS-Intelligence-Bot/1.0 (official-source-monitor)",
+          Accept:
+            "application/pdf,text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        },
+      });
+
+      if (
+        response.status >= 300 &&
+        response.status < 400 &&
+        response.headers.get("location")
+      ) {
+        if (hop === MAX_REDIRECTS) {
+          throw new Error(`Exceeded maximum redirects (${MAX_REDIRECTS}).`);
+        }
+        const nextUrl = new URL(
+          response.headers.get("location")!,
+          currentUrl,
+        ).toString();
+        currentUrl = (await assertSafePublicHttpUrl(nextUrl)).toString();
+        continue;
+      }
+      break;
+    }
+
+    if (!response || !response.ok) {
+      throw new Error(
+        `HTTP ${response?.status ?? "ERR"} fetching ${currentUrl}`,
+      );
     }
 
     const arrayBuffer = await response.arrayBuffer();
@@ -73,7 +170,8 @@ export async function fetchOfficialDocument(
       "application/octet-stream";
 
     return {
-      url: parsed.toString(),
+      url,
+      finalUrl: currentUrl,
       contentType,
       buffer,
       contentHash: sha256Hex(buffer),
@@ -153,12 +251,12 @@ export async function parseRetrievedDocument(
 ): Promise<ParsedDocumentContent> {
   if (
     doc.contentType.includes("pdf") ||
-    doc.url.toLowerCase().endsWith(".pdf")
+    doc.finalUrl.toLowerCase().endsWith(".pdf")
   ) {
     return parsePdfBuffer(doc.buffer, ocrProvider);
   }
   if (doc.contentType.includes("html") || doc.contentType.includes("xml")) {
-    return parseHtmlContent(doc.buffer.toString("utf8"), doc.url);
+    return parseHtmlContent(doc.buffer.toString("utf8"), doc.finalUrl);
   }
   const text = doc.buffer.toString("utf8").trim();
   return {

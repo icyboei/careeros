@@ -5,6 +5,7 @@ import { z } from "zod";
 import type { ActionState } from "@/app/admin/opportunities/actions";
 import { recordAdminAuditLog } from "@/lib/audit";
 import { requireAdminSession } from "@/lib/auth-guards";
+import { assertSafePublicHttpUrl } from "@/lib/intelligence/document-understanding";
 import { runDiscoveryPipeline } from "@/lib/intelligence/orchestrator";
 import { prisma } from "@/lib/prisma";
 
@@ -61,12 +62,16 @@ export async function registerSourceAction(
   }
 
   try {
+    await assertSafePublicHttpUrl(parsed.data.officialUrl, false);
     await prisma.sourceRegistry.create({
       data: parsed.data,
     });
-  } catch {
+  } catch (err) {
     return {
-      error: "A source with this official URL is already registered.",
+      error:
+        err instanceof Error && err.message.startsWith("Blocked")
+          ? err.message
+          : "A source with this official URL is already registered or URL is invalid.",
       success: null,
     };
   }
@@ -106,6 +111,7 @@ export async function triggerManualSyncAction(): Promise<ActionState> {
     adminUserId: session.user.id,
     triggerType: "MANUAL",
     autoPublishVerified: true,
+    forceCheck: true,
   });
 
   revalidatePath("/admin/agent");

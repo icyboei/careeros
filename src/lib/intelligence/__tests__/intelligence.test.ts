@@ -1,9 +1,94 @@
 import { describe, expect, it } from "vitest";
-import { localDeterministicProvider } from "@/lib/intelligence/ai-provider";
-import { parseHtmlContent } from "@/lib/intelligence/document-understanding";
+import {
+  getAiProviderStatus,
+  localDeterministicProvider,
+} from "@/lib/intelligence/ai-provider";
+import {
+  assertSafePublicHttpUrl,
+  isPrivateOrReservedIp,
+  parseHtmlContent,
+} from "@/lib/intelligence/document-understanding";
+import { isSourceDue } from "@/lib/intelligence/orchestrator";
 import { runFiveStageVerification } from "@/lib/intelligence/verification";
 
 describe("opportunity intelligence engine", () => {
+  it("reports deterministic fallback honestly when no LLM key is configured", () => {
+    const status = getAiProviderStatus();
+    expect(status.llmConfigured).toBe(false);
+    expect(status.mode).toBe("DETERMINISTIC_FALLBACK");
+  });
+
+  it("enforces monitoringFrequencyMinutes and nextRetryAt scheduling", () => {
+    const now = new Date("2026-12-31T12:00:00.000Z");
+
+    expect(
+      isSourceDue(
+        {
+          isActive: false,
+          monitoringFrequencyMinutes: 60,
+          lastSuccessAt: null,
+          nextRetryAt: null,
+        },
+        now,
+      ),
+    ).toBe(false);
+
+    expect(
+      isSourceDue(
+        {
+          isActive: true,
+          monitoringFrequencyMinutes: 60,
+          lastSuccessAt: new Date("2026-12-31T11:30:00.000Z"),
+          nextRetryAt: null,
+        },
+        now,
+      ),
+    ).toBe(false);
+
+    expect(
+      isSourceDue(
+        {
+          isActive: true,
+          monitoringFrequencyMinutes: 60,
+          lastSuccessAt: new Date("2026-12-31T10:59:59.000Z"),
+          nextRetryAt: null,
+        },
+        now,
+      ),
+    ).toBe(true);
+
+    expect(
+      isSourceDue(
+        {
+          isActive: true,
+          monitoringFrequencyMinutes: 60,
+          lastSuccessAt: new Date("2026-12-31T10:00:00.000Z"),
+          nextRetryAt: new Date("2026-12-31T12:15:00.000Z"),
+        },
+        now,
+      ),
+    ).toBe(false);
+  });
+
+  it("blocks private/loopback/metadata IPs and internal hostnames (SSRF protection)", async () => {
+    expect(isPrivateOrReservedIp("127.0.0.1")).toBe(true);
+    expect(isPrivateOrReservedIp("10.0.0.5")).toBe(true);
+    expect(isPrivateOrReservedIp("169.254.169.254")).toBe(true);
+    expect(isPrivateOrReservedIp("192.168.1.10")).toBe(true);
+    expect(isPrivateOrReservedIp("::1")).toBe(true);
+    expect(isPrivateOrReservedIp("8.8.8.8")).toBe(false);
+
+    await expect(
+      assertSafePublicHttpUrl("http://localhost:3000/admin", false),
+    ).rejects.toThrow();
+    await expect(
+      assertSafePublicHttpUrl("http://169.254.169.254/latest/meta-data", false),
+    ).rejects.toThrow();
+    await expect(
+      assertSafePublicHttpUrl("file:///etc/passwd", false),
+    ).rejects.toThrow();
+  });
+
   it("parses HTML announcements and discovers official links", () => {
     const parsed = parseHtmlContent(
       `<html><body><h1>UPSC CSE 2026</h1><a href="/notices/cse-2026.pdf">Download Notice</a></body></html>`,
@@ -20,7 +105,7 @@ describe("opportunity intelligence engine", () => {
     ]);
   });
 
-  it("extracts structured fields deterministically without inventing missing fields", async () => {
+  it("extracts structured fields with provenance and without inventing missing fields", async () => {
     const sampleText = `
       F. No. HQ-C11018/1/2026-C-1
       NOTICE
@@ -30,6 +115,8 @@ describe("opportunity intelligence engine", () => {
       Age limit (As on 01-08-2026): 20-30 years
       Essential Educational Qualifications (As on 01.08.2026): Bachelor's Degree from a recognized University or equivalent.
       Fee payable: ₹100/- (Rs one hundred only).
+      Tier-I (Computer Based Examination) and Tier-II (Computer Based Examination).
+      Document Verification: Matriculation/Secondary Examination Certificate and degree mark sheets.
     `;
 
     const extracted =
@@ -47,10 +134,46 @@ describe("opportunity intelligence engine", () => {
     expect(extracted.applicationCloseDate).toBe("2026-06-22");
     expect(extracted.applicationCloseTimeIST).toBe("23:00");
     expect(extracted.ageLimits?.cutoffDate).toBe("2026-08-01");
+    expect(extracted.selectionProcedure).toContain("Tier-I");
+    expect(extracted.requiredDocuments).toContain("Document Verification");
+    expect(extracted.fieldProvenances.title).toBeDefined();
+    expect(extracted.fieldProvenances.fee).toBeDefined();
     expect(extracted.experienceRequirements).toBeNull();
   });
 
+  it("never grants VERIFIED based on official domain alone when grounded evidence is insufficient", async () => {
+    const noDup = async () => null;
+    const minimalText = "SSC Notice";
+    const extracted =
+      await localDeterministicProvider.extractStructuredOpportunity({
+        sourceUrl: "https://ssc.gov.in/notice.html",
+        organisationHint: "SSC",
+        categorySlugHint: "government-exams",
+        text: minimalText,
+      });
+
+    const result = await runFiveStageVerification(
+      {
+        registeredOriginUrl: "https://ssc.gov.in",
+        retrievedUrl: "https://ssc.gov.in/notice.html",
+        contentHash: "a".repeat(64),
+        rawText: minimalText,
+        needsOcr: false,
+        payload: extracted,
+      },
+      noDup,
+    );
+
+    expect(result.stage1SourceVerification.passed).toBe(true);
+    expect(result.stage2ExtractionValidation.passed).toBe(false);
+    expect(result.stage5ConfidenceAssessment.recommendedStatus).toBe(
+      "NEEDS_REVIEW",
+    );
+    expect(result.stage5ConfidenceAssessment.confidenceScore).toBeLessThan(0.5);
+  });
+
   it("rejects mismatched domains and contradictory dates in 5-stage verification", async () => {
+    const noDup = async () => null;
     const extracted =
       await localDeterministicProvider.extractStructuredOpportunity({
         sourceUrl: "https://unofficial-blog.example.com/ssc",
@@ -59,7 +182,6 @@ describe("opportunity intelligence engine", () => {
         text: "Combined Graduate Level Examination, 2026",
       });
 
-    const noDup = async () => null;
     const badDomain = await runFiveStageVerification(
       {
         registeredOriginUrl: "https://ssc.gov.in",
