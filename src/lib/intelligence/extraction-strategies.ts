@@ -15,7 +15,7 @@ export interface StrategyInput {
 }
 
 const BOILERPLATE_TITLE_RE =
-  /^(loading page|skip to main content|home\s+about\s+us|page contents|visual identity|student program site|government of india\s+skip|this teaser video|information.*cyberangriff|informationen.*cyberangriff|©|how to get a grant|managing your grant|how to register for|institute kyc|dno\s*\/\s*sno\s*registration\s*faq|ministry\/department\/state grievance|process flow for.*aadhaar|find a programme|host a .*fellowship|open vacancies|untitled|index of|request rejected|access denied|403 forbidden|404 not found)/i;
+  /^(loading page|skip to main content|home\s+about\s+us|page contents|visual identity|student program site|government of india\s+skip|this teaser video|information.*cyberangriff|informationen.*cyberangriff|©|how to get a grant|managing your grant|how to register for|apply for funding|before you apply|funding finder|institute kyc|dno\s*\/\s*sno\s*registration\s*faq|ministry\/department\/state grievance|process flow for.*aadhaar|find a programme|host a .*fellowship|open vacancies|untitled|index of|request rejected|access denied|403 forbidden|404|page not found)/i;
 
 export function isBoilerplateOrNoiseTitle(
   title: string | null | undefined,
@@ -183,7 +183,7 @@ function extractCommonDates(
       "i",
     ),
     new RegExp(
-      `(?:Application|Registration)\\s*(?:Open|Start|Opens)(?:ing)?\\s*(?:Date)?\\s*[:\\-]?\\s*(${DATE_FRAGMENT})`,
+      `(?:will\\s+open\\s+on|opens?\\s+on|Application\\s*(?:Open|Start|Opens)(?:ing)?\\s*(?:Date)?|Registration\\s*(?:Open|Start|Opens)(?:ing)?\\s*(?:Date)?)\\s*[:\\-]?\\s*(${DATE_FRAGMENT})`,
       "i",
     ),
     new RegExp(
@@ -197,7 +197,7 @@ function extractCommonDates(
       "i",
     ),
     new RegExp(
-      `(?:Last\\s*Date|Closing\\s*Date|Application\\s*Deadline|Submission\\s*Deadline|Apply\\s*by|Deadline)\\s*(?:to\\s*apply|for\\s*submission|for\\s*receipt)?\\s*[:\\-]?\\s*(${DATE_FRAGMENT})`,
+      `(?:Last\\s*Date|Closing\\s*Date|Application\\s*Deadline|Submission\\s*Deadline|Closes?(?:\\s*on)?|Applications?\\s*close(?:s|\\s*on)?|Open\\s*until|Apply\\s*by|Deadline)\\s*(?:to\\s*apply|for\\s*submission|for\\s*receipt)?\\s*[:\\-]?\\s*(${DATE_FRAGMENT})`,
       "i",
     ),
   ]);

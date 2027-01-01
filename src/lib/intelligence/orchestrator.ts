@@ -6,6 +6,12 @@ import {
   parseRetrievedDocument,
   type OcrProvider,
 } from "@/lib/intelligence/document-understanding";
+import { isBoilerplateOrNoiseTitle } from "@/lib/intelligence/extraction-strategies";
+import {
+  fetchGrantsGovOpportunityRecord,
+  fetchGrantsGovSearchLinks,
+  isGrantsGovApiSource,
+} from "@/lib/intelligence/official-feeds";
 import type { ExtractedOpportunityPayload } from "@/lib/intelligence/types";
 import { runFiveStageVerification } from "@/lib/intelligence/verification";
 import { prisma } from "@/lib/prisma";
@@ -232,7 +238,7 @@ function buildOpenDate(dateStr: string | null): Date | null {
 }
 
 const NON_OPPORTUNITY_NOISE_RE =
-  /\b(faq|faqs|kyc|user.?manual|grievance|nodal.?officer|npci|aadhaar|how.?to.?(apply|register)|how-get-grant|managing-your-grant|visual-identity|host-a-fellowship|find-a-programme|placement-information|job-opportunities_en|erasmus-mundus-catalogue|cyberangriff|daad-interim|teaser|cookie|spoc|contact.?us|privacy|policy|policies|terms|tender|sitemap|login|about.?us|help.?desk|accessibility|alumni)\b/i;
+  /\b(faq|faqs|kyc|user.?manual|grievance|nodal.?officer|npci|aadhaar|how.?to.?(apply|register)|how-get-grant|managing-your-grant|visual-identity|host-a-fellowship|find-a-programme|placement-information|job-opportunities_en|erasmus-mundus-catalogue|apply-for-funding|before-you-apply|funding-finder|cyberangriff|daad-interim|teaser|cookie|spoc|contact.?us|privacy|policy|policies|terms|tender|sitemap|login|about.?us|help.?desk|accessibility|alumni)\b/i;
 
 const OPPORTUNITY_LINK_KEYWORD_RE =
   /\b(exam|examination|recruit|recruitment|notice|notification|advert|advertisement|corrigendum|amendment|addendum|admit|schedule|result|scholarship|bursary|fellowship|competition|hackathon|challenge|research|admission|intern|internship|apprenticeship|job|career|guidelines|scheme|grant|programme|program|funding)\b/i;
@@ -265,7 +271,47 @@ export async function ingestDocumentUrlForSource(
     include: { category: true },
   });
 
-  const retrieved = await fetchOfficialDocument(documentUrl);
+  // Official Grants.gov REST API handling (structured JSON with real dates & provenance)
+  if (!options.isChildDocument && isGrantsGovApiSource(documentUrl)) {
+    const links = await fetchGrantsGovSearchLinks(documentUrl, 4);
+    return {
+      status: "NO_CHANGE" as const,
+      sourceDocumentId: null,
+      extractionId: null,
+      opportunityId: null,
+      published: false,
+      discoveredLinks: links.map((l) => ({ url: l.url, label: l.label })),
+    };
+  }
+
+  let preFetchedGrantsGov: Awaited<
+    ReturnType<typeof fetchGrantsGovOpportunityRecord>
+  > | null = null;
+  if (
+    options.isChildDocument &&
+    isGrantsGovApiSource(source.officialUrl) &&
+    /search-results-detail\/(\d+)/.exec(documentUrl)
+  ) {
+    const oppIdNum = Number(
+      /search-results-detail\/(\d+)/.exec(documentUrl)![1],
+    );
+    preFetchedGrantsGov = await fetchGrantsGovOpportunityRecord({
+      opportunityId: oppIdNum,
+      categorySlugHint: source.category.slug,
+    });
+  }
+
+  const retrieved = preFetchedGrantsGov
+    ? {
+        url: documentUrl,
+        finalUrl: preFetchedGrantsGov.finalUrl,
+        contentType: "application/json",
+        buffer: Buffer.from(preFetchedGrantsGov.rawText, "utf8"),
+        contentHash: preFetchedGrantsGov.contentHash,
+        httpStatus: 200,
+        retrievedAt: preFetchedGrantsGov.retrievedAt,
+      }
+    : await fetchOfficialDocument(documentUrl);
 
   // Deduplicate exact document bytes already retrieved for this source
   const existingVersion = await prisma.sourceDocumentVersion.findFirst({
@@ -287,7 +333,33 @@ export async function ingestDocumentUrlForSource(
     };
   }
 
-  const parsed = await parseRetrievedDocument(retrieved, options.ocrProvider);
+  const parsed = preFetchedGrantsGov
+    ? {
+        kind: "TEXT" as const,
+        text: preFetchedGrantsGov.rawText,
+        pages: [preFetchedGrantsGov.rawText],
+        titleHint: preFetchedGrantsGov.payload.title,
+        descriptionHint: preFetchedGrantsGov.payload.description,
+        discoveredLinks: [] as Array<{ url: string; label: string }>,
+        paginationLinks: [] as string[],
+        needsOcr: false,
+      }
+    : await parseRetrievedDocument(retrieved, options.ocrProvider);
+
+  // Detect soft-WAF / cyberattack incident / 404 HTML pages returned with HTTP 200
+  if (
+    parsed.kind === "HTML" &&
+    !options.isChildDocument &&
+    isBoilerplateOrNoiseTitle(parsed.titleHint) &&
+    /cyberangriff|datenschutzvorfall|request rejected|access denied|404:|can't find what you're looking for/i.test(
+      `${parsed.titleHint ?? ""} ${parsed.text.slice(0, 600)}`,
+    )
+  ) {
+    throw new Error(
+      `Portal returned incident/error/WAF page: ${parsed.titleHint ?? "unrecognized error page"}`,
+    );
+  }
+
   if (
     (parsed.kind === "RSS" ||
       parsed.kind === "SITEMAP" ||
@@ -348,22 +420,28 @@ export async function ingestDocumentUrlForSource(
   }
 
   const aiProvider = resolveAiProvider();
-  const extracted = await aiProvider.extractStructuredOpportunity({
-    sourceUrl: retrieved.finalUrl,
-    organisationHint: source.organisation,
-    categorySlugHint: source.category.slug,
-    titleHint: parsed.titleHint ?? null,
-    descriptionHint: parsed.descriptionHint ?? null,
-    docKind: parsed.kind,
-    text: parsed.text,
-  });
+  const extracted = preFetchedGrantsGov
+    ? preFetchedGrantsGov.payload
+    : await aiProvider.extractStructuredOpportunity({
+        sourceUrl: retrieved.finalUrl,
+        organisationHint: source.organisation,
+        categorySlugHint: source.category.slug,
+        titleHint: parsed.titleHint ?? null,
+        descriptionHint: parsed.descriptionHint ?? null,
+        docKind: parsed.kind,
+        text: parsed.text,
+      });
 
-  const groundingText = [parsed.titleHint, parsed.descriptionHint, parsed.text]
-    .filter((s): s is string => typeof s === "string" && s.length > 0)
-    .join("\n");
+  const groundingText = preFetchedGrantsGov
+    ? preFetchedGrantsGov.rawText
+    : [parsed.titleHint, parsed.descriptionHint, parsed.text]
+        .filter((s): s is string => typeof s === "string" && s.length > 0)
+        .join("\n");
 
   const verification = await runFiveStageVerification({
-    registeredOriginUrl: source.officialUrl,
+    registeredOriginUrl: preFetchedGrantsGov
+      ? "https://www.grants.gov"
+      : source.officialUrl,
     retrievedUrl: retrieved.finalUrl,
     contentHash: retrieved.contentHash,
     rawText: groundingText,
@@ -708,16 +786,6 @@ export async function runDiscoveryPipeline(
       },
     });
 
-    const aiProvider = resolveAiProvider();
-    const run = await prisma.agentExecutionLog.create({
-      data: {
-        agentName: "OpportunityIntelligencePipeline",
-        triggerType: options.triggerType ?? "MANUAL",
-        status: "RUNNING",
-        aiProvider: `${aiProvider.providerId}:${aiProvider.modelId}`,
-      },
-    });
-
     const activeSources = await prisma.sourceRegistry.findMany({
       where: {
         isActive: true,
@@ -731,6 +799,35 @@ export async function runDiscoveryPipeline(
     const dueSources = options.forceCheck
       ? activeSources
       : activeSources.filter((s) => isSourceDue(s, now));
+
+    // Avoid flooding AgentExecutionLog with empty 0-source rows during idle scheduler polls
+    if (dueSources.length === 0 && !options.forceCheck) {
+      return {
+        id: "skipped-no-due-sources",
+        agentName: "OpportunityIntelligencePipeline",
+        triggerType: options.triggerType ?? "MANUAL",
+        status: "SUCCEEDED" as const,
+        aiProvider: "idle",
+        sourcesChecked: 0,
+        documentsRetrieved: 0,
+        extractionsCreated: 0,
+        opportunitiesPublished: 0,
+        errorsCount: 0,
+        summary: `No due sources (of ${activeSources.length} active).`,
+        startedAt: now,
+        finishedAt: now,
+      };
+    }
+
+    const aiProvider = resolveAiProvider();
+    const run = await prisma.agentExecutionLog.create({
+      data: {
+        agentName: "OpportunityIntelligencePipeline",
+        triggerType: options.triggerType ?? "MANUAL",
+        status: "RUNNING",
+        aiProvider: `${aiProvider.providerId}:${aiProvider.modelId}`,
+      },
+    });
 
     let sourcesChecked = 0;
     let documentsRetrieved = 0;
@@ -835,7 +932,12 @@ export async function runDiscoveryPipeline(
               lastError: errMessage.slice(0, 500),
               consecutiveFailures: failures,
               nextRetryAt,
-              reliability: failures >= 3 ? "LOW" : source.reliability,
+              reliability:
+                failures >= 5
+                  ? "UNRELIABLE"
+                  : failures >= 3
+                    ? "LOW"
+                    : source.reliability,
             },
           }),
         ]);

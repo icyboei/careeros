@@ -18,6 +18,10 @@ import {
   isBoilerplateOrNoiseTitle,
   normalizeDateString,
 } from "@/lib/intelligence/extraction-strategies";
+import {
+  isGrantsGovApiSource,
+  parseGrantsGovDate,
+} from "@/lib/intelligence/official-feeds";
 import { mergeVerifiedPayload } from "@/lib/intelligence/orchestrator";
 import type { ExtractedOpportunityPayload } from "@/lib/intelligence/types";
 import { mapOutcomeToDisplayLabel } from "@/lib/opportunity-intelligence-view";
@@ -276,5 +280,15 @@ describe("universal opportunity intelligence & assistant", () => {
       expect.arrayContaining(["JP", "DE"]),
     );
     expect(detectMentionedCountryCodes("Tell me about Chevening UK")).toContain("GB");
+  });
+
+  it("recognizes official Grants.gov API endpoints and normalizes dates", () => {
+    expect(
+      isGrantsGovApiSource("https://api.grants.gov/v1/api/search2?keyword=fellowship"),
+    ).toBe(true);
+    expect(isGrantsGovApiSource("https://example.com/api/search")).toBe(false);
+    expect(parseGrantsGovDate("02/01/2027")).toBe("2027-02-01");
+    expect(parseGrantsGovDate("Oct 15, 2027 12:00:00 AM EDT")).toBe("2027-10-15");
+    expect(parseGrantsGovDate("")).toBeNull();
   });
 });

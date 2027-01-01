@@ -258,6 +258,36 @@ const OFFICIAL_PORTAL_SEEDS = [
     discoveryStrategy: "DIRECT_DOCUMENT" as const,
     authorityTier: "OFFICIAL_PRIMARY" as const,
   },
+  {
+    name: "Grants.gov Fellowships Feed (US)",
+    officialUrl: "https://api.grants.gov/v1/api/search2?keyword=fellowship",
+    organisation: "Grants.gov (U.S. Federal Government)",
+    countryCode: "US",
+    categorySlug: "fellowships",
+    sourceType: "API_FEED" as const,
+    discoveryStrategy: "API_JSON" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
+  },
+  {
+    name: "Grants.gov Scholarships Feed (US)",
+    officialUrl: "https://api.grants.gov/v1/api/search2?keyword=scholarship",
+    organisation: "Grants.gov (U.S. Federal Government)",
+    countryCode: "US",
+    categorySlug: "scholarships",
+    sourceType: "API_FEED" as const,
+    discoveryStrategy: "API_JSON" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
+  },
+  {
+    name: "UKRI Funding Finder (UK)",
+    officialUrl: "https://www.ukri.org/opportunity/",
+    organisation: "UK Research and Innovation (UKRI)",
+    countryCode: "GB",
+    categorySlug: "research",
+    sourceType: "OFFICIAL_WEBPAGE" as const,
+    discoveryStrategy: "HTML_LISTING" as const,
+    authorityTier: "OFFICIAL_PRIMARY" as const,
+  },
 ];
 
 async function main() {

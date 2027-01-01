@@ -2,7 +2,7 @@ import "dotenv/config";
 import { runDiscoveryPipeline } from "../src/lib/intelligence/orchestrator";
 import { prisma } from "../src/lib/prisma";
 
-const DEFAULT_POLL_SECONDS = 60;
+const DEFAULT_POLL_SECONDS = 300;
 
 function sleep(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise((resolve) => {
@@ -54,9 +54,11 @@ async function main() {
         triggerType: "SCHEDULED",
         autoPublishVerified: true,
       });
-      console.log(
-        `[${new Date().toISOString()}] Scheduled run ${run.id} (${run.status}): ${run.summary}`,
-      );
+      if (run.id !== "skipped-no-due-sources") {
+        console.log(
+          `[${new Date().toISOString()}] Scheduled run ${run.id} (${run.status}): ${run.summary}`,
+        );
+      }
     } catch (err) {
       console.error(`[${new Date().toISOString()}] Scheduler tick error:`, err);
     }

@@ -80,6 +80,8 @@ export async function GET() {
         select: {
           id: true,
           opportunityId: true,
+          progressStatus: true,
+          personalNotes: true,
           savedAt: true,
         },
         orderBy: { savedAt: "desc" },
