@@ -255,26 +255,62 @@ async function OpportunityDetailContent({
             opportunityId={opportunity.id}
             isAuthenticated={Boolean(session)}
             officialSourceUrl={opportunity.officialSourceUrl}
-            scopes={activeRuleSets.map((rs) => ({
-              scopeCode: rs.scopeCode,
-              scopeName: rs.scopeName,
-              cycleLabel: rs.cycleLabel,
-              version: rs.version,
-              hasCitizenshipCriterion: rs.criteria.some(
-                (c) => c.type === "CITIZENSHIP",
-              ),
-              hasAttemptLimit: rs.criteria.some(
-                (c) => c.type === "ATTEMPT_LIMIT",
-              ),
-              requiresCompletionEvidence: rs.criteria.some(
-                (c) =>
-                  c.type === "EDUCATION_LEVEL" &&
-                  Boolean(
-                    (c.config as { requireCompletionEvidence?: boolean })
-                      ?.requireCompletionEvidence,
-                  ),
-              ),
-            }))}
+            scopes={activeRuleSets.map((rs) => {
+              const seenKeys = new Set<string>();
+              const confirmationOptions: Array<{
+                key: string;
+                label: string;
+                prompt: string;
+              }> = [];
+              for (const c of rs.criteria) {
+                const cfg = c.config as {
+                  modifiers?: Array<{
+                    label?: string;
+                    requiresConfirmation?: boolean;
+                    confirmationKey?: string;
+                    confirmationPrompt?: string;
+                  }>;
+                };
+                for (const mod of cfg.modifiers ?? []) {
+                  if (
+                    mod.requiresConfirmation &&
+                    mod.confirmationKey &&
+                    !seenKeys.has(mod.confirmationKey)
+                  ) {
+                    seenKeys.add(mod.confirmationKey);
+                    confirmationOptions.push({
+                      key: mod.confirmationKey,
+                      label: mod.label ?? mod.confirmationKey,
+                      prompt:
+                        mod.confirmationPrompt ??
+                        "Confirm you hold valid supporting documentation for this modifier.",
+                    });
+                  }
+                }
+              }
+
+              return {
+                scopeCode: rs.scopeCode,
+                scopeName: rs.scopeName,
+                cycleLabel: rs.cycleLabel,
+                version: rs.version,
+                hasCitizenshipCriterion: rs.criteria.some(
+                  (c) => c.type === "CITIZENSHIP",
+                ),
+                hasAttemptLimit: rs.criteria.some(
+                  (c) => c.type === "ATTEMPT_LIMIT",
+                ),
+                requiresCompletionEvidence: rs.criteria.some(
+                  (c) =>
+                    c.type === "EDUCATION_LEVEL" &&
+                    Boolean(
+                      (c.config as { requireCompletionEvidence?: boolean })
+                        ?.requireCompletionEvidence,
+                    ),
+                ),
+                confirmationOptions,
+              };
+            })}
           />
         </CardContent>
       </Card>

@@ -97,6 +97,7 @@ export async function toggleSaveOpportunityAction(
     await prisma.savedOpportunity.delete({
       where: { id: existing.id },
     });
+    revalidatePath("/saved");
     revalidatePath("/opportunities");
     revalidatePath(`/opportunities/${opportunityId}`);
     return { saved: false, error: null };
@@ -108,6 +109,7 @@ export async function toggleSaveOpportunityAction(
       opportunityId,
     },
   });
+  revalidatePath("/saved");
   revalidatePath("/opportunities");
   revalidatePath(`/opportunities/${opportunityId}`);
   return { saved: true, error: null };

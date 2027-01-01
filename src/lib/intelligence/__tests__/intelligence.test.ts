@@ -5,6 +5,7 @@ import {
 } from "@/lib/intelligence/ai-provider";
 import {
   assertSafePublicHttpUrl,
+  createPinnedDnsLookup,
   isAllowedContentType,
   isPrivateOrReservedIp,
   parseFeedOrSitemapXml,
@@ -316,5 +317,31 @@ describe("opportunity intelligence engine", () => {
         "Notice of CGL Examination 2026",
       ),
     ).toBe(true);
+  });
+
+  it("blocks private/loopback IPs at socket connect time via pinned DNS lookup", async () => {
+    const blockedLookup = createPinnedDnsLookup((_host, _opts, cb) => {
+      cb(null, [{ address: "127.0.0.1", family: 4 }]);
+    });
+    const blockedErr = await new Promise<NodeJS.ErrnoException | null>((resolve) => {
+      blockedLookup("rebind.example.org", {}, (err) => resolve(err));
+    });
+    expect(blockedErr?.code).toBe("ERR_SSRF_BLOCKED");
+
+    const allowedLookup = createPinnedDnsLookup((_host, _opts, cb) => {
+      cb(null, [{ address: "93.184.216.34", family: 4 }]);
+    });
+    const allowedRes = await new Promise<{
+      err: NodeJS.ErrnoException | null;
+      address: string | unknown[];
+      family?: number;
+    }>((resolve) => {
+      allowedLookup("public.example.org", {}, (err, address, family) =>
+        resolve({ err, address, family }),
+      );
+    });
+    expect(allowedRes.err).toBeNull();
+    expect(allowedRes.address).toBe("93.184.216.34");
+    expect(allowedRes.family).toBe(4);
   });
 });

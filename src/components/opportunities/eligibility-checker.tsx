@@ -8,6 +8,12 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { EligibilityEvaluationResult } from "@/lib/eligibility/engine/evaluate";
 
+export interface ModifierConfirmationOption {
+  key: string;
+  label: string;
+  prompt: string;
+}
+
 export interface ScopeOption {
   scopeCode: string;
   scopeName: string;
@@ -16,6 +22,7 @@ export interface ScopeOption {
   hasCitizenshipCriterion: boolean;
   hasAttemptLimit: boolean;
   requiresCompletionEvidence: boolean;
+  confirmationOptions: ModifierConfirmationOption[];
 }
 
 interface EligibilityCheckerProps {
@@ -42,7 +49,9 @@ export function EligibilityChecker({
   >("");
   const [resultDeclarationDate, setResultDeclarationDate] = useState("");
   const [attemptsUsed, setAttemptsUsed] = useState("");
-  const [confirmCertificates, setConfirmCertificates] = useState(false);
+  const [confirmations, setConfirmations] = useState<Record<string, boolean>>(
+    {},
+  );
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<EligibilityEvaluationResult | null>(
@@ -80,12 +89,10 @@ export function EligibilityChecker({
       if (attemptsUsed !== "") {
         sessionInputs.attemptsUsed = Number(attemptsUsed);
       }
-      if (confirmCertificates) {
-        sessionInputs.categoryCertificateConfirmed = true;
-        sessionInputs.obcNclCertificateConfirmed = true;
-        sessionInputs.pwbdSuitabilityConfirmed = true;
-        sessionInputs.pwbdObcNclConfirmed = true;
-        sessionInputs.pwbdScStConfirmed = true;
+      for (const opt of activeScope?.confirmationOptions ?? []) {
+        if (confirmations[opt.key]) {
+          sessionInputs[opt.key] = true;
+        }
       }
 
       const res = await fetch(`/api/opportunities/${opportunityId}/evaluate`, {
@@ -134,7 +141,10 @@ export function EligibilityChecker({
               <select
                 id="scopeSelect"
                 value={selectedScope}
-                onChange={(e) => setSelectedScope(e.target.value)}
+                onChange={(e) => {
+                  setSelectedScope(e.target.value);
+                  setConfirmations({});
+                }}
                 className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm"
               >
                 {scopes.map((s) => (
@@ -220,17 +230,41 @@ export function EligibilityChecker({
             )}
           </div>
 
-          <label className="flex items-center gap-2 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={confirmCertificates}
-              onChange={(e) => setConfirmCertificates(e.target.checked)}
-              className="h-4 w-4 rounded border-input"
-            />
-            I confirm I hold valid supporting certificates (e.g.,
-            SC/ST/OBC-NCL/PwBD post suitability) if claiming any category or
-            disability relaxation.
-          </label>
+          {(activeScope?.confirmationOptions.length ?? 0) > 0 && (
+            <fieldset className="space-y-2 rounded-md border border-stone-200 bg-stone-50/50 p-3">
+              <legend className="px-1 text-xs font-medium text-slate-700">
+                Optional Supporting Certificate Confirmations (session-only)
+              </legend>
+              <p className="text-[11px] text-slate-500">
+                Select only the specific certificate(s) that apply to you.
+                Each confirmation is evaluated independently.
+              </p>
+              {activeScope!.confirmationOptions.map((opt) => (
+                <label
+                  key={opt.key}
+                  className="flex items-start gap-2 text-xs text-slate-700"
+                >
+                  <input
+                    type="checkbox"
+                    checked={Boolean(confirmations[opt.key])}
+                    onChange={(e) =>
+                      setConfirmations((prev) => ({
+                        ...prev,
+                        [opt.key]: e.target.checked,
+                      }))
+                    }
+                    className="mt-0.5 h-4 w-4 rounded border-input"
+                  />
+                  <span>
+                    <strong className="font-medium text-slate-900">
+                      {opt.label}:
+                    </strong>{" "}
+                    {opt.prompt}
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+          )}
 
           {error && (
             <p role="alert" className="text-sm text-destructive">

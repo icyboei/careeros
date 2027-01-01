@@ -1,5 +1,8 @@
 import { createHash } from "node:crypto";
+import dnsCallback, { type LookupAddress } from "node:dns";
 import dns from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import net from "node:net";
 import * as cheerio from "cheerio";
 import { extractText, getDocumentProxy } from "unpdf";
@@ -140,139 +143,249 @@ export function isAllowedContentType(
   return false;
 }
 
-async function readStreamWithLimit(
-  response: Response,
-  maxBytes: number,
-): Promise<Buffer> {
-  const contentLength = response.headers.get("content-length");
-  if (contentLength && Number(contentLength) > maxBytes) {
-    throw new Error(`Document Content-Length exceeds ${maxBytes} byte limit.`);
-  }
+/**
+ * Socket-level DNS lookup that validates resolved IP(s) immediately before
+ * TCP connect, closing the DNS-rebinding TOCTOU window between preflight DNS
+ * resolution and the actual HTTP/HTTPS socket connection.
+ */
+export function createPinnedDnsLookup(
+  resolver: (
+    hostname: string,
+    opts: { all: true },
+    cb: (err: NodeJS.ErrnoException | null, addresses: LookupAddress[]) => void,
+  ) => void = (hostname, opts, cb) => dnsCallback.lookup(hostname, opts, cb),
+) {
+  return function pinnedLookup(
+    hostname: string,
+    options: dnsCallback.LookupOptions | number,
+    callback: (
+      err: NodeJS.ErrnoException | null,
+      address: string | LookupAddress[],
+      family?: number,
+    ) => void,
+  ) {
+    const wantAll =
+      typeof options === "object" && options !== null && options.all === true;
 
-  if (!response.body) {
-    const ab = await response.arrayBuffer();
-    if (ab.byteLength > maxBytes) {
-      throw new Error(`Document exceeds ${maxBytes} byte limit.`);
-    }
-    return Buffer.from(ab);
-  }
-
-  const reader = response.body.getReader();
-  const chunks: Uint8Array[] = [];
-  let total = 0;
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    if (value) {
-      total += value.byteLength;
-      if (total > maxBytes) {
-        await reader.cancel();
-        throw new Error(`Document stream exceeded ${maxBytes} byte limit.`);
+    if (net.isIP(hostname)) {
+      if (isPrivateOrReservedIp(hostname)) {
+        const err = new Error(
+          `Blocked private or reserved IP address: ${hostname}`,
+        ) as NodeJS.ErrnoException;
+        err.code = "ERR_SSRF_BLOCKED";
+        callback(err, wantAll ? [] : "");
+        return;
       }
-      chunks.push(value);
+      const fam = net.isIPv6(hostname) ? 6 : 4;
+      if (wantAll) {
+        callback(null, [{ address: hostname, family: fam }]);
+      } else {
+        callback(null, hostname, fam);
+      }
+      return;
     }
-  }
 
-  return Buffer.concat(chunks);
+    resolver(hostname, { all: true }, (err, addresses) => {
+      if (err) {
+        callback(err, wantAll ? [] : "");
+        return;
+      }
+      if (!addresses || addresses.length === 0) {
+        const e = new Error(
+          `DNS resolution failed for ${hostname}`,
+        ) as NodeJS.ErrnoException;
+        e.code = "ENOTFOUND";
+        callback(e, wantAll ? [] : "");
+        return;
+      }
+      for (const rec of addresses) {
+        if (isPrivateOrReservedIp(rec.address)) {
+          const blocked = new Error(
+            `Blocked hostname ${hostname} resolving to private/reserved IP ${rec.address}`,
+          ) as NodeJS.ErrnoException;
+          blocked.code = "ERR_SSRF_BLOCKED";
+          callback(blocked, wantAll ? [] : "");
+          return;
+        }
+      }
+      if (wantAll) {
+        callback(null, addresses);
+      } else {
+        callback(null, addresses[0]!.address, addresses[0]!.family);
+      }
+    });
+  };
+}
+
+function requestWithPinnedDns(
+  targetUrl: string,
+  timeoutMs: number,
+  maxBytes: number,
+): Promise<{
+  statusCode: number;
+  headers: http.IncomingHttpHeaders;
+  buffer?: Buffer;
+}> {
+  const parsed = new URL(targetUrl);
+  const isHttps = parsed.protocol === "https:";
+  const lib = isHttps ? https : http;
+  const pinnedLookup = createPinnedDnsLookup();
+
+  return new Promise((resolve, reject) => {
+    const req = lib.request(
+      {
+        protocol: parsed.protocol,
+        hostname: parsed.hostname,
+        port: parsed.port || (isHttps ? 443 : 80),
+        path: `${parsed.pathname}${parsed.search}`,
+        method: "GET",
+        timeout: timeoutMs,
+        lookup: pinnedLookup as unknown as typeof dnsCallback.lookup,
+        servername:
+          isHttps && !net.isIP(parsed.hostname) ? parsed.hostname : undefined,
+        headers: {
+          "User-Agent":
+            "CareerOS-Intelligence-Bot/1.0 (official-source-monitor)",
+          Accept:
+            "application/pdf,application/rss+xml,application/atom+xml,application/xml,text/xml,text/html;q=0.9,*/*;q=0.8",
+        },
+      },
+      (res) => {
+        const statusCode = res.statusCode ?? 0;
+        if (statusCode >= 300 && statusCode < 400 && res.headers.location) {
+          res.resume();
+          resolve({ statusCode, headers: res.headers });
+          return;
+        }
+        if (statusCode < 200 || statusCode >= 300) {
+          res.resume();
+          resolve({ statusCode, headers: res.headers });
+          return;
+        }
+
+        const contentType = String(
+          res.headers["content-type"] ?? "application/octet-stream",
+        ).toLowerCase();
+        if (!isAllowedContentType(contentType, targetUrl)) {
+          res.destroy();
+          reject(new Error(`Unsupported Content-Type: ${contentType}`));
+          return;
+        }
+
+        const contentLength = res.headers["content-length"];
+        if (contentLength && Number(contentLength) > maxBytes) {
+          res.destroy();
+          reject(
+            new Error(`Document Content-Length exceeds ${maxBytes} byte limit.`),
+          );
+          return;
+        }
+
+        const chunks: Buffer[] = [];
+        let total = 0;
+        res.on("data", (chunk: Buffer) => {
+          total += chunk.byteLength;
+          if (total > maxBytes) {
+            res.destroy(
+              new Error(`Document stream exceeded ${maxBytes} byte limit.`),
+            );
+            return;
+          }
+          chunks.push(chunk);
+        });
+        res.on("error", (err) => reject(err));
+        res.on("end", () => {
+          resolve({
+            statusCode,
+            headers: res.headers,
+            buffer: Buffer.concat(chunks),
+          });
+        });
+      },
+    );
+
+    req.on("timeout", () => {
+      req.destroy(new Error(`Request timed out after ${timeoutMs}ms`));
+    });
+    req.on("error", (err) => reject(err));
+    req.end();
+  });
 }
 
 /**
- * Compliant document retrieval with SSRF protection, per-hop redirect validation,
- * Content-Type validation, and streaming download size limits.
+ * Compliant document retrieval with socket-level IP-pinned DNS validation
+ * (anti-DNS-rebinding), per-hop redirect validation, Content-Type validation,
+ * and streaming download size limits.
  */
 export async function fetchOfficialDocument(
   url: string,
 ): Promise<RetrievedDocument> {
-  let currentUrl = (await assertSafePublicHttpUrl(url)).toString();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  let currentUrl = (await assertSafePublicHttpUrl(url, false)).toString();
+  let lastStatus = 0;
+  let lastHeaders: http.IncomingHttpHeaders = {};
+  let buffer: Buffer | undefined;
 
-  try {
-    let response: Response | null = null;
-
-    for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
-      try {
-        response = await fetch(currentUrl, {
-          signal: controller.signal,
-          redirect: "manual",
-          headers: {
-            "User-Agent":
-              "CareerOS-Intelligence-Bot/1.0 (official-source-monitor)",
-            Accept:
-              "application/pdf,application/rss+xml,application/atom+xml,application/xml,text/xml,text/html;q=0.9,*/*;q=0.8",
-          },
-        });
-      } catch (err) {
-        const message = err instanceof Error ? err.message : String(err);
-        const cause =
-          err instanceof Error && "cause" in err && err.cause
-            ? (err.cause as { code?: string; message?: string })
-            : null;
-        const causeDetail = cause
-          ? [cause.code, cause.message].filter(Boolean).join(": ")
-          : "";
-        throw new Error(
-          causeDetail
-            ? `${message} (${causeDetail}) fetching ${currentUrl}`
-            : `${message} fetching ${currentUrl}`,
-        );
-      }
-
-      if (
-        response.status >= 300 &&
-        response.status < 400 &&
-        response.headers.get("location")
-      ) {
-        if (hop === MAX_REDIRECTS) {
-          throw new Error(`Exceeded maximum redirects (${MAX_REDIRECTS}).`);
-        }
-        const nextUrl = new URL(
-          response.headers.get("location")!,
-          currentUrl,
-        ).toString();
-        currentUrl = (await assertSafePublicHttpUrl(nextUrl)).toString();
-        continue;
-      }
-      break;
-    }
-
-    if (!response || !response.ok) {
-      throw new Error(
-        `HTTP ${response?.status ?? "ERR"} fetching ${currentUrl}`,
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop += 1) {
+    let result: Awaited<ReturnType<typeof requestWithPinnedDns>>;
+    try {
+      result = await requestWithPinnedDns(
+        currentUrl,
+        FETCH_TIMEOUT_MS,
+        MAX_DOWNLOAD_BYTES,
       );
+    } catch (err) {
+      const e = err as NodeJS.ErrnoException;
+      const msg = e?.message || String(err);
+      if (msg.startsWith("Unsupported Content-Type:") || msg.includes("byte limit")) {
+        throw err;
+      }
+      const codeDetail = e?.code ? ` (${e.code}: ${msg})` : ` (${msg})`;
+      throw new Error(`fetch failed${codeDetail} fetching ${currentUrl}`);
     }
 
-    const contentType =
-      response.headers.get("content-type")?.toLowerCase() ??
-      "application/octet-stream";
+    lastStatus = result.statusCode;
+    lastHeaders = result.headers;
+    buffer = result.buffer;
 
-    if (!isAllowedContentType(contentType, currentUrl)) {
-      throw new Error(`Unsupported Content-Type: ${contentType}`);
+    const locationHeader = Array.isArray(lastHeaders.location)
+      ? lastHeaders.location[0]
+      : lastHeaders.location;
+    if (lastStatus >= 300 && lastStatus < 400 && locationHeader) {
+      if (hop === MAX_REDIRECTS) {
+        throw new Error(`Exceeded maximum redirects (${MAX_REDIRECTS}).`);
+      }
+      const nextUrl = new URL(locationHeader, currentUrl).toString();
+      currentUrl = (await assertSafePublicHttpUrl(nextUrl, false)).toString();
+      continue;
     }
-
-    const buffer = await readStreamWithLimit(response, MAX_DOWNLOAD_BYTES);
-
-    if (
-      (contentType.includes("pdf") ||
-        currentUrl.toLowerCase().endsWith(".pdf")) &&
-      buffer.subarray(0, 5).toString("ascii") !== "%PDF-"
-    ) {
-      throw new Error("Malformed PDF: missing %PDF- header.");
-    }
-
-    return {
-      url,
-      finalUrl: currentUrl,
-      contentType,
-      buffer,
-      contentHash: sha256Hex(buffer),
-      httpStatus: response.status,
-      retrievedAt: new Date(),
-    };
-  } finally {
-    clearTimeout(timer);
+    break;
   }
+
+  if (lastStatus < 200 || lastStatus >= 300 || !buffer) {
+    throw new Error(`HTTP ${lastStatus || "ERR"} fetching ${currentUrl}`);
+  }
+
+  const contentType = String(
+    lastHeaders["content-type"] ?? "application/octet-stream",
+  ).toLowerCase();
+
+  if (
+    (contentType.includes("pdf") ||
+      currentUrl.toLowerCase().endsWith(".pdf")) &&
+    buffer.subarray(0, 5).toString("ascii") !== "%PDF-"
+  ) {
+    throw new Error("Malformed PDF: missing %PDF- header.");
+  }
+
+  return {
+    url,
+    finalUrl: currentUrl,
+    contentType,
+    buffer,
+    contentHash: sha256Hex(buffer),
+    httpStatus: lastStatus,
+    retrievedAt: new Date(),
+  };
 }
 
 export async function parsePdfBuffer(

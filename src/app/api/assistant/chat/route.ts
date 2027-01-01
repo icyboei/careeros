@@ -5,7 +5,22 @@ import {
 } from "@/lib/assistant/chatbot";
 import type { AssistantTurn } from "@/lib/assistant/retrieval";
 import { getServerSession } from "@/lib/auth-guards";
+import { checkAndConsumeRateLimit } from "@/lib/privacy";
 import { prisma } from "@/lib/prisma";
+
+const NO_STORE_HEADERS = {
+  "Cache-Control": "no-store",
+} as const;
+
+function extractClientKey(req: Request, userId: string | null): string {
+  if (userId) return `chat:user:${userId}`;
+  const fwd = req.headers.get("x-forwarded-for");
+  const ip =
+    fwd?.split(",")[0]?.trim() ||
+    req.headers.get("x-real-ip")?.trim() ||
+    "anonymous";
+  return `chat:ip:${ip}`;
+}
 
 const chatRequestSchema = z.object({
   message: z.string().trim().min(2).max(2000),
@@ -40,6 +55,24 @@ export async function POST(req: Request) {
 
   const session = await getServerSession();
   const userId = session?.user.id ?? null;
+
+  const rateLimit = await checkAndConsumeRateLimit(
+    extractClientKey(req, userId),
+    60,
+    20,
+  );
+  if (!rateLimit.allowed) {
+    return NextResponse.json(
+      { error: "Too many assistant requests. Please wait a moment." },
+      {
+        status: 429,
+        headers: {
+          ...NO_STORE_HEADERS,
+          "Retry-After": String(rateLimit.retryAfterSeconds),
+        },
+      },
+    );
+  }
 
   let conversationId: string | null = null;
   let history: AssistantTurn[] = parsed.data.history ?? [];

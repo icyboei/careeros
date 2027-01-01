@@ -1,5 +1,8 @@
 import { recordAdminAuditLog } from "@/lib/audit";
-import { parseISTDateTimeInput } from "@/lib/dates";
+import {
+  defaultTimezoneForCountry,
+  parseDateInTimezone,
+} from "@/lib/dates";
 import { resolveAiProvider } from "@/lib/intelligence/ai-provider";
 import {
   fetchOfficialDocument,
@@ -217,21 +220,22 @@ function classifyChangeEvents(
 
 function buildDeadlineDate(
   dateStr: string | null,
-  timeIST: string | null,
+  timeStr: string | null,
+  timeZone: string,
 ): Date | null {
   if (!dateStr) return null;
-  const hhmm = timeIST && /^\d{2}:\d{2}$/.test(timeIST) ? timeIST : "23:59";
+  const hhmm = timeStr && /^\d{2}:\d{2}$/.test(timeStr) ? timeStr : "23:59";
   try {
-    return parseISTDateTimeInput(`${dateStr}T${hhmm}`);
+    return parseDateInTimezone(dateStr, hhmm, timeZone);
   } catch {
     return null;
   }
 }
 
-function buildOpenDate(dateStr: string | null): Date | null {
+function buildOpenDate(dateStr: string | null, timeZone: string): Date | null {
   if (!dateStr) return null;
   try {
-    return parseISTDateTimeInput(`${dateStr}T00:00`);
+    return parseDateInTimezone(dateStr, "00:00", timeZone);
   } catch {
     return null;
   }
@@ -452,10 +456,17 @@ export async function ingestDocumentUrlForSource(
   const recommended = verification.stage5ConfidenceAssessment.recommendedStatus;
   const newConfidence = verification.stage5ConfidenceAssessment.confidenceScore;
 
-  const openDate = buildOpenDate(extracted.applicationOpenDate);
+  // Phase 1 will store sourceTimezone directly on SourceRegistry;
+  // derive safely from source country until then.
+  const sourceTimeZone = defaultTimezoneForCountry(source.countryCode);
+  const closeTimeZone = extracted.applicationCloseTimeIST
+    ? "Asia/Kolkata"
+    : sourceTimeZone;
+  const openDate = buildOpenDate(extracted.applicationOpenDate, sourceTimeZone);
   const closeDate = buildDeadlineDate(
     extracted.applicationCloseDate,
     extracted.applicationCloseTimeIST,
+    closeTimeZone,
   );
 
   const result = await prisma.$transaction(async (tx) => {
